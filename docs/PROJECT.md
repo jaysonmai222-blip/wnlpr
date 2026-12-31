@@ -19,7 +19,7 @@ The entrance is `<main class="scene">`: three canvases (`#far`, `#back`, `#front
 4. `leaving`: a card was pressed. `js/shell.js` prepares the page and `js/zoom.js` moves the camera into the card, 850 ms, with the page's writing already on it. Back turns it round.
 5. `section`: a page is shown. Its address is in the hash, so it can be reloaded, linked and left with Back. Opening such an address skips the entrance.
 
-- With reduced motion a card gives a 350 ms fade. There were 3D objects here once; jay had them removed.
+- With reduced motion a card gives a 350 ms fade.
 - With reduced motion there is a still picture and a 350 ms fade instead of the descent.
 - If the descent fails or stalls, the scene fades out and the dashboard appears anyway.
 - If the dashboard cannot be built, the visitor stays at the entrance.

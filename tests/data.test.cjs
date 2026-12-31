@@ -322,67 +322,10 @@ const tests = {
     assert.equal((await page.evaluate(() => tags.list())).includes('AMD'), false); // not seeded again
   },
 
-  async 'a backup moves everything to another browser, which sees nothing otherwise'() {
+  async 'another browser sees nothing of it'() {
     const [from, to] = [await open(), await open()];
-    const backup = await from.evaluate(async () => {
-      const a = await journals.create({ date: '2026-02-02', notes: 'é “quoted”' });
-      const b = await journals.create({ date: '2026-02-03' });
-      const trade = await trades.create(a.id, { pnlCents: 100 });
-      await images.add({ journalId: a.id, tradeId: trade.id, kind: 'exit', file: await picture('image/png', 300, 200) });
-      await trades.create(b.id);
-      await transactions.create({ type: 'income', amountCents: 5, date: '2026-01-03', category: 'Refunds' });
-      await tags.add('Mine');
-      return (await exportAll()).text();
-    });
-    const load = (page, text) => page.evaluate(async (t) => {
-      try {
-        return await importAll(new Blob([t]));
-      } catch (error) {
-        return [error.code, error.message];
-      }
-    }, text);
-    const records = async (page) => {
-      const { exportedAt, ...rest } = JSON.parse(await page.evaluate(async () => (await exportAll()).text()));
-      return rest;
-    };
-    assert.equal((await records(to)).journals.length, 0);
-
-    // One bad record, and nothing at all is written.
-    const broken = JSON.parse(backup);
-    broken.transactions[0].amountCents = -1;
-    assert.equal((await load(to, JSON.stringify(broken)))[0], 'invalid');
-    const stray = JSON.parse(backup);
-    stray.trades[0].journalId = 'nobody';
-    assert.equal((await load(to, JSON.stringify(stray)))[0], 'invalid');
-    const fake = JSON.parse(backup);
-    fake.images[0].data = btoa('<svg/>');
-    assert.equal((await load(to, JSON.stringify(fake)))[0], 'invalid');
-    for (const text of ['', '{}', 'null', '[]', backup.replace('"version":1', '"version":2')]) {
-      assert.equal((await load(to, text))[0], 'invalid', text.slice(0, 20));
-    }
-    assert.equal((await records(to)).journals.length, 0);
-
-    assert.deepEqual(await load(to, backup), { added: 6, updated: 0, skipped: 0 });
-    assert.deepEqual(await records(to), await records(from));
-    assert.deepEqual(await load(to, backup), { added: 0, updated: 0, skipped: 6 });
-
-    // Newer wins, older does not, and two journals may trade days.
-    const swapped = JSON.parse(backup);
-    const [a, b] = swapped.journals;
-    [a.date, b.date] = [b.date, a.date];
-    a.updatedAt += 1e6;
-    b.updatedAt += 1e6;
-    assert.deepEqual(await load(to, JSON.stringify(swapped)), { added: 0, updated: 2, skipped: 4 });
-    assert.deepEqual((await records(to)).journals, swapped.journals);
-    assert.deepEqual(await load(to, backup), { added: 0, updated: 0, skipped: 6 });
-
-    // A day already written under another id stays, and the file's version stays out whole.
-    const busy = await open();
-    await busy.evaluate(() => journals.create({ date: '2026-02-02', notes: 'mine' }));
-    assert.deepEqual(await load(busy, backup), { added: 3, updated: 0, skipped: 3 });
-    const held = await records(busy);
-    assert.deepEqual([held.journals.length, held.trades.length, held.images.length], [2, 1, 0]);
-    assert.ok(held.journals.some((journal) => journal.notes === 'mine'));
+    await from.evaluate(() => journals.create({ date: '2026-02-02' }));
+    assert.deepEqual(await Promise.all([from, to].map((page) => page.evaluate(async () => (await journals.list()).length))), [1, 0]);
   },
 
   async 'no room, no database, and a newer version are said plainly'() {
@@ -427,7 +370,7 @@ const tests = {
       return {
         good: ['1,234.5', '$350', '+350', '-200', '−200', '(200)', '.5', '-$1,000.05', '$-3', '($2.10)', '', '  ', null, '-0', '1.15', '10000000000000', '99999999999.99'].map(parse),
         bad: ['1.234', '12abc', '1,23,4', '1,23', ',5', '.', '$', '-', '--5', '(-5)', '1 000', '1e3', '100000000001', 'NaN'].map(parse),
-        shown: [f(35000), f(35000, { short: true }), f(35050, { short: true }), f(35000, { sign: true }), f(-20000),
+        shown: [f(35000), f(35000, { sign: true }), f(-20000),
           f(-20000, { sign: true }), f(0, { sign: true }), f(5), f(123456789012), f(null)],
         typed: [e(35000), e(-20050), e(5), e(0), e(null)],
         round: [1, 99, -100, 123456, 1e13].every((cents) => parse(e(cents)) === cents && parse(f(cents)) === cents),
@@ -442,7 +385,7 @@ const tests = {
     assert.deepEqual(got.good, [123450, 35000, 35000, -20000, -20000, -20000, 50, -100005, -300, -210,
       null, null, null, 0, 115, 'invalid', 9999999999999]);
     assert.deepEqual(got.bad, Array(14).fill('invalid'));
-    assert.deepEqual(got.shown, ['$350.00', '$350', '$350.50', '+$350.00', '−$200.00', '−$200.00', '$0.00', '$0.05', '$1,234,567,890.12', '']);
+    assert.deepEqual(got.shown, ['$350.00', '+$350.00', '−$200.00', '−$200.00', '$0.00', '$0.05', '$1,234,567,890.12', '']);
     assert.deepEqual(got.typed, ['350', '-200.50', '0.05', '0', '']);
     assert.deepEqual([got.round, got.minusZero], [true, true]);
     assert.deepEqual(got.r, [2.5, -0.5, 1, null, null, null]);
@@ -494,17 +437,21 @@ const tests = {
   async 'years of records list quickly'() {
     const page = await open();
     const { ms, days } = await page.evaluate(async () => {
-      const seed = JSON.parse(await (await exportAll()).text());
-      const stamp = { createdAt: 1, updatedAt: 1 };
-      let date = '2024-01';
-      for (let m = 0; m < 20; m += 1, date = dates.addMonths(date, 1)) {
-        for (let d = 1; d <= 25; d += 1) {
-          const id = `${m}-${d}`;
-          seed.journals.push({ id, date: `${date}-${String(d).padStart(2, '0')}`, ...stamp });
-          for (let t = 0; t < 6; t += 1) seed.trades.push({ id: `${id}-${t}`, journalId: id, pnlCents: t, notes: 'n'.repeat(500), ...stamp });
+      const { ask, write } = await import('/js/data/database.js');
+      // Whole records, as the store makes them, copied many times in one transaction.
+      const day = await journals.create({ date: '2020-01-01' });
+      const deal = await trades.create(day.id, { notes: 'n'.repeat(500) });
+      await journals.remove(day.id);
+      await write(['journals', 'trades'], async (store) => {
+        let date = '2024-01';
+        for (let m = 0; m < 20; m += 1, date = dates.addMonths(date, 1)) {
+          for (let d = 1; d <= 25; d += 1) {
+            const id = `${m}-${d}`;
+            await ask(store('journals').add({ ...day, id, date: `${date}-${String(d).padStart(2, '0')}` }));
+            for (let t = 0; t < 6; t += 1) await ask(store('trades').add({ ...deal, id: `${id}-${t}`, journalId: id, order: t, pnlCents: t }));
+          }
         }
-      }
-      await importAll(new Blob([JSON.stringify(seed)]));
+      });
       const from = performance.now();
       const list = await journals.list();
       return { ms: performance.now() - from, days: list.filter((day) => day.result.pnlCents === 15).length };

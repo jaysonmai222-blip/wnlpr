@@ -1,13 +1,11 @@
 // All journals as a wall of cards, newest first, with the way to start another. Cards are
 // built once and only touched again when what they show has changed.
 
-import { today } from '../../data/dates.js';
 import { formatMoney } from '../../data/money.js';
 import { summarise } from '../../data/results.js';
-import { exportAll, importAll, journals, subscribe } from '../../data/store.js';
-import { account, onAccount } from '../../data/whose.js';
+import { journals, subscribe } from '../../data/store.js';
 import { drawing } from '../../marks.js';
-import { button, el, errorState, notify } from '../../ui.js';
+import { el, errorState } from '../../ui.js';
 import { openCreate } from './create.js';
 import { STATUS, count, dateParts, withoutPnl } from './wording.js';
 
@@ -18,7 +16,7 @@ const PLUS = 'M.4 19.4C9 18.5 25 18.9 39.6 19.5 39.9 20 39.7 20.5 39.3 20.8 25 2
   + 'M19.2.6C19.9.1 20.9.2 21.4.8 21.7 12 21.3 26 20.7 39.4 20.3 39.8 19.8 39.8 19.5 39.3 18.8 27 18.6 12 19.2.6Z';
 
 function createCard({ id }, open) {
-  const part = (name, tag = 'span') => el(tag, { class: `journal-card-${name}` });
+  const part = (name) => el('span', { class: `journal-card-${name}` });
   const [weekday, day, month, status, pnl, trades, note] = ['weekday', 'day', 'month', 'status', 'pnl', 'trades', 'note']
     .map((name) => part(name));
   let shown = null;
@@ -72,10 +70,9 @@ export function createLibrary({ open }) {
     el('p', { class: 'ui-text' }, 'Nothing is written yet. Begin with today.'));
   const grid = el('ul', { class: 'journal-grid', role: 'list' }, el('li', { class: 'journal-cell' }, add));
   const trouble = el('div');
-  const backup = createBackup();
   const node = el('div', { class: 'journal-library' },
     el('header', { class: 'journal-head' }, el('h1', { class: 'journal-title' }, 'Journal'), totals),
-    trouble, grid, backup.node);
+    trouble, grid);
   node.hidden = true; // until the first reading, so that the empty page is never shown by mistake
 
   function show(list) {
@@ -138,61 +135,6 @@ export function createLibrary({ open }) {
       gone = true;
       clearTimeout(timer);
       stop();
-      backup.destroy();
     },
-  };
-}
-
-// ---------- Backup ----------
-
-function save(blob, name) {
-  const url = URL.createObjectURL(blob);
-  el('a', { href: url, download: name }).click();
-  setTimeout(() => URL.revokeObjectURL(url), 60000); // a slow phone may still be reading it
-}
-
-function createBackup() {
-  const outcome = el('p', { class: 'journal-backup-outcome', role: 'status' });
-  const file = el('input', { type: 'file', accept: '.json,application/json', hidden: true, 'aria-label': 'Backup file' });
-  const keep = button('Back up', () => run(async () => {
-    save(await exportAll(), `aevum-backup-${today()}.json`);
-    return 'The backup was handed to your downloads.';
-  }), { kind: 'quiet' });
-  const restore = button('Restore', () => file.click(), { kind: 'quiet' });
-
-  async function run(work) {
-    keep.disabled = restore.disabled = true;
-    outcome.textContent = 'Working…';
-    try {
-      outcome.textContent = await work();
-    } catch (error) {
-      outcome.textContent = '';
-      notify(error.message, { error: true });
-    }
-    keep.disabled = restore.disabled = false;
-  }
-
-  file.addEventListener('change', () => {
-    const [chosen] = file.files;
-    file.value = ''; // so that the same file can be chosen again
-    if (!chosen) return;
-    run(async () => {
-      const { added, updated, skipped } = await importAll(chosen);
-      const figure = (n) => n.toLocaleString('en-US');
-      return `${count(added, 'record')} added, ${figure(updated)} updated, ${figure(skipped)} left as before.`;
-    });
-  });
-
-  const text = el('p', { class: 'journal-backup-text' });
-  const say = () => {
-    text.textContent = account ? 'Your records are saved to your account. A copy of your own never hurts.'
-      : 'Your records are kept only in this browser. Keep a copy somewhere safe.';
-  };
-  say();
-
-  return {
-    node: el('footer', { class: 'journal-backup' }, text,
-      el('div', { class: 'journal-backup-actions' }, keep, restore, file), outcome),
-    destroy: onAccount(say),
   };
 }

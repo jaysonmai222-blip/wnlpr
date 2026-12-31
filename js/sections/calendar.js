@@ -386,7 +386,7 @@ export function createSection({ body, go, detail }) {
   let reading = false;
   let again = false;
 
-  // An import changes hundreds of records at once: whatever comes in during a reading is
+  // Signing in can bring hundreds of records at once: whatever comes in during a reading is
   // answered by a single one after it.
   async function load() {
     if (reading) {

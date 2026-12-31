@@ -36,13 +36,13 @@ function split(cents) {
   return [digits.slice(0, -2), digits.slice(-2)];
 }
 
-// `sign` puts a plus before gains; `short` leaves .00 off whole dollars. Null gives an empty string.
-export function formatMoney(cents, { sign = false, short = false } = {}) {
+// `sign` puts a plus before gains. Null gives an empty string.
+export function formatMoney(cents, { sign = false } = {}) {
   if (cents == null) return '';
   const [whole, rest] = split(cents);
   const lead = cents < 0 ? '−' : (sign && cents > 0 ? '+' : '');
   const dollars = whole.replace(/\B(?=(\d{3})+$)/g, ',');
-  return `${lead}$${dollars}${short && rest === '00' ? '' : `.${rest}`}`;
+  return `${lead}$${dollars}.${rest}`;
 }
 
 // What to put back into an input: plain, with a minus from the keyboard.

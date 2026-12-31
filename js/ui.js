@@ -58,7 +58,6 @@ export function field(label, control, { hint, wide = false } = {}) {
   control.setAttribute('aria-describedby', describe);
   const node = el('div', { class: `ui-field${wide ? ' is-wide' : ''}` },
     el('label', { class: 'ui-label', for: id }, label), control, help, error);
-  node.querySelector('label').htmlFor = id;
   const setError = (message) => {
     error.textContent = message ?? '';
     if (message) control.setAttribute('aria-invalid', 'true');
@@ -145,7 +144,7 @@ export function notify(text, { error = false } = {}) {
   noticeTimer = setTimeout(() => notice.remove(), error ? 7000 : 3000);
 }
 
-export const loading = (text = 'Loading') => el('p', { class: 'ui-state', role: 'status' }, text);
+export const loading = () => el('p', { class: 'ui-state', role: 'status' }, 'Loading');
 
 export function emptyState(title, text, ...actions) {
   return el('div', { class: 'ui-state' }, el('p', { class: 'ui-state-title' }, title),

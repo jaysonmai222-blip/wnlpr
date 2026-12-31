@@ -5,7 +5,7 @@
 import { joinPages } from '../account/merge.js';
 import { ask, read, subscribe, write } from './database.js';
 import { DataError } from './errors.js';
-import { fromBase64, readPicture, toBase64 } from './pictures.js';
+import { readPicture } from './pictures.js';
 import { dayResult } from './results.js';
 import {
   IMAGE, JOURNAL, TRADE, TRANSACTION, checkCategory, clean, cleanTag, complete, invalid, merge, tagKey,
@@ -31,7 +31,7 @@ function stamped(record, id = newId()) {
   return { id, ...record, createdAt: now, updatedAt: now };
 }
 
-// Later than before even when the clock is not, since an import goes by this.
+// Later than before even when the clock is not, since syncing goes by this.
 const touched = (record) => ({ ...record, updatedAt: Math.max(Date.now(), record.updatedAt + 1) });
 
 async function find(store, name, id) {
@@ -285,162 +285,3 @@ export const transactions = {
     changed({ store: 'transactions', id });
   }),
 };
-
-const FORMAT = 1; // of the backup file
-
-export async function exportAll() {
-  const found = await read(EVERYTHING, (store) => Promise.all(
-    EVERYTHING.map((name) => ask(store(name).getAll())),
-  ));
-  if (!found[EVERYTHING.indexOf('images')].every(isHere)) {
-    throw new DataError('unavailable', 'Some images are still arriving from your account. Try again in a moment.');
-  }
-  // Each record is a piece of its own, since one string cannot hold every image.
-  const parts = [`{"app":"aevum","version":${FORMAT},"exportedAt":${JSON.stringify(new Date().toISOString())}`];
-  for (const [i, name] of EVERYTHING.entries()) {
-    parts.push(`,\n"${name}":[`);
-    for (const [n, record] of found[i].entries()) {
-      let out = record;
-      if (name === 'tags') out = record.name;
-      if (name === 'images') {
-        const { bytes, ...rest } = record;
-        out = { ...rest, data: toBase64(bytes) };
-      }
-      parts.push(`${n ? ',' : ''}\n${JSON.stringify(out)}`);
-    }
-    parts.push(']');
-  }
-  parts.push('}\n');
-  return new Blob(parts, { type: 'application/json' });
-}
-
-async function parseBackup(file) {
-  let backup;
-  try {
-    backup = JSON.parse(await file.text());
-  } catch {
-    throw invalid('file', 'That file is not an Aevum backup, or it is damaged.');
-  }
-  if (backup?.app !== 'aevum' || !Number.isInteger(backup.version) || backup.version < 1) {
-    throw invalid('file', 'That file is not an Aevum backup.');
-  }
-  if (backup.version > FORMAT) {
-    throw invalid('file', 'That backup was made by a newer version of Aevum. Reload this page and try again.');
-  }
-  for (const name of EVERYTHING) {
-    if (!Array.isArray(backup[name])) throw invalid('file', 'That backup is incomplete.');
-  }
-  return backup;
-}
-
-// Takes apart one record from a backup: what the store adds, and the fields a visitor could set.
-function checkRecord(name, record, fields, required) {
-  if (record === null || typeof record !== 'object') throw invalid(name, 'That backup holds a damaged record.');
-  const { id, createdAt, updatedAt, ...rest } = record;
-  if (!isId(id) || ![createdAt, updatedAt].every((time) => Number.isSafeInteger(time) && time >= 0)) {
-    throw invalid(name, 'That backup holds a damaged record.');
-  }
-  return { id, ...complete(fields, rest, required), createdAt, updatedAt };
-}
-
-async function checkBackup(backup) {
-  const damaged = (name) => invalid(name, `That backup holds ${NOUNS[name]}s that do not fit together.`);
-  const unique = (name, records) => {
-    const byId = new Map(records.map((record) => [record.id, record]));
-    if (byId.size !== records.length) throw damaged(name);
-    return byId;
-  };
-
-  const days = unique('journals', backup.journals.map((r) => checkRecord('journals', r, JOURNAL, ['date'])));
-  if (new Set([...days.values()].map((journal) => journal.date)).size !== days.size) throw damaged('journals');
-
-  const deals = unique('trades', backup.trades.map((record) => {
-    const { journalId, ...rest } = record ?? {};
-    if (!days.has(journalId)) throw damaged('trades');
-    return { ...checkRecord('trades', rest, TRADE), journalId };
-  }));
-
-  const pictures = [];
-  for (const record of backup.images) {
-    const { journalId, tradeId = null, order, data, type, width, height, ...rest } = record ?? {};
-    if (!days.has(journalId) || (tradeId !== null && deals.get(tradeId)?.journalId !== journalId)
-      || !Number.isSafeInteger(order) || order < 0) throw damaged('images');
-    const image = checkRecord('images', rest, IMAGE, ['kind']);
-    pictures.push({ ...image, journalId, tradeId, order, ...await readPicture(new Blob([fromBase64(data)])) });
-  }
-  unique('images', pictures);
-
-  const payments = unique('transactions', backup.transactions.map((record) => {
-    const payment = checkRecord('transactions', record, TRANSACTION, NEEDED);
-    checkCategory(payment);
-    return payment;
-  }));
-  return { days, deals, pictures, payments, names: backup.tags.map(cleanTag) };
-}
-
-export async function importAll(file) {
-  if (!(file instanceof Blob)) throw invalid('file', 'Choose a backup file.');
-  const { days, deals, pictures, payments, names } = await checkBackup(await parseBackup(file));
-
-  return write(EVERYTHING, async (store, changed) => {
-    const count = { added: 0, updated: 0, skipped: 0 };
-    const touchedStores = new Set();
-
-    const put = async (name, record, existing) => {
-      await ask(store(name).put(record));
-      count[existing ? 'updated' : 'added'] += 1;
-      touchedStores.add(name);
-    };
-    const mergeIn = async (name, record) => {
-      const existing = await ask(store(name).get(record.id));
-      const moved = existing && existing.journalId !== record.journalId;
-      if (moved || (existing && record.updatedAt <= existing.updatedAt)) count.skipped += 1;
-      else await put(name, record, existing);
-    };
-
-    // Journals first. One that would take a day from another journal here stays out, and by staying
-    // out keeps its own day, which may in turn keep out the next: so round again until it settles.
-    const here = new Map((await ask(store('journals').getAll())).map((journal) => [journal.id, journal]));
-    const coming = new Map([...days].filter(([id, journal]) => (
-      !here.has(id) || journal.updatedAt > here.get(id).updatedAt)));
-    const refused = new Set();
-    for (let settled = false; !settled;) {
-      settled = true;
-      const taken = new Set([...here.values()].filter(({ id }) => !coming.has(id)).map(({ date }) => date));
-      for (const [id, journal] of coming) {
-        if (!taken.has(journal.date)) continue;
-        coming.delete(id);
-        refused.add(id);
-        settled = false;
-      }
-    }
-    // All out before any goes in, or two that trade days would collide on the way.
-    for (const id of coming.keys()) if (here.has(id)) await ask(store('journals').delete(id));
-    for (const [id, journal] of days) {
-      if (coming.has(id)) await put('journals', journal, here.has(id));
-      else count.skipped += 1;
-    }
-
-    for (const trade of deals.values()) {
-      if (refused.has(trade.journalId)) count.skipped += 1;
-      else await mergeIn('trades', trade);
-    }
-    for (const image of pictures) {
-      const trade = image.tradeId && await ask(store('trades').get(image.tradeId));
-      const orphan = image.tradeId && trade?.journalId !== image.journalId;
-      if (refused.has(image.journalId) || orphan) count.skipped += 1;
-      else await mergeIn('images', image);
-    }
-    for (const payment of payments.values()) await mergeIn('transactions', payment);
-
-    // Tags are only a list of suggestions, so they are not counted.
-    for (const name of names) {
-      const key = tagKey(name);
-      if (await ask(store('tags').getKey(key))) continue;
-      await ask(store('tags').add({ key, name }));
-      touchedStores.add('tags');
-    }
-    for (const name of touchedStores) changed({ store: name, id: null });
-    return count;
-  });
-}

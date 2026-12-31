@@ -20,7 +20,7 @@ One open sheet to write on through the day, with images pasted among the lines (
 
 ## Data (`js/data/`)
 
-The Journal is the only source of trading results. Everything is stored in IndexedDB in the visitor's own browser. All of it goes through `js/data/store.js`; no section touches IndexedDB. All calls are async and validate what they are given, rejecting with `DataError` (`.code`, `.field`, a readable `.message`).
+The Journal is the only source of trading results. Records are kept in an account and, for the pages to read and write, in IndexedDB in the browser ([ACCOUNTS.md](ACCOUNTS.md) says how the two are kept the same). All of it goes through `js/data/store.js`; no section touches IndexedDB. All calls are async and validate what they are given, rejecting with `DataError` (`.code`, `.field`, a readable `.message`).
 
 ```
 journals.list()                    -> all, newest date first, as summaries (below)
@@ -34,7 +34,6 @@ images.add({ journalId, tradeId, kind, file }), images.update(id, { kind, captio
 tags.list(), tags.add(name), tags.remove(name)
 transactions.list(), .create(fields), .update(id, patch), .remove(id)     // create takes an optional id: the same id twice is one record
 subscribe(listener) -> unsubscribe  // after any change, in this tab or another: { store, id, journalId? }
-exportAll() -> Blob, importAll(file)      // a backup of everything, images included
 ```
 
 Records (`null` means not recorded, never zero):
