@@ -1,0 +1,176 @@
+@font-face {
+  font-family: "Kaisei Tokumin";
+  src: url("fonts/kaisei-tokumin-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+:root {
+  --paper: #f2ece0;
+  --ink: #16130f;
+  --crimson-deep: #6f1216;
+  --settle: cubic-bezier(.22, .61, .36, 1);
+
+  /* The area kept clear of artwork, in percent of the screen. main.js sets these
+     from js/layout.js; the values here are the same, for when it has not run.
+     --clear-w is the widest box that fits in the area while centred on screen. */
+  --clear-y: 22;
+  --clear-h: 42;
+  --clear-w: 48;
+
+  --vh: 1vh;
+}
+
+@supports (height: 1dvh) {
+  :root { --vh: 1dvh; }
+}
+
+@media (max-aspect-ratio: 85/100) {
+  :root {
+    --clear-y: 24;
+    --clear-h: 32;
+    --clear-w: 68;
+  }
+}
+
+*,
+*::before,
+*::after { box-sizing: border-box; }
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background-color: var(--paper);
+}
+
+/* ---------- Paper ---------- */
+
+/* Two static tiles, fibres over grain. Their sizes share no common factor,
+   so the pattern never visibly repeats. */
+.scene {
+  position: fixed;
+  inset: 0 0 auto;
+  height: calc(100 * var(--vh));
+  overflow: hidden;
+  color: var(--ink);
+  background-color: var(--paper);
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='587' height='587' fill='none' stroke-linecap='round' stroke-width='.8'%3E%3Cpath stroke='%236b5636' stroke-opacity='.075' d='M124 428q4 -2 6 -5M401 275q-4 -13 -16 -19M195 90q-5 8 -12 12M-53 32q-9 5 -15 14M-53 619q-9 5 -15 14M534 32q-9 5 -15 14M534 619q-9 5 -15 14M137 -55q-8 -2 -16 -5M137 532q-8 -2 -16 -5M194 230q-6 -4 -13 -6M348 81q8 10 16 19M435 287q-3 -3 -7 -4M-59 110q11 -6 15 -17M528 110q11 -6 15 -17M65 -48q-13 0 -23 9M65 539q-13 0 -23 9M234 138q-1 -7 2 -14M371 512q8 -1 14 4M306 330q5 8 8 18M44 454q-4 -6 -8 -11M631 454q-4 -6 -8 -11M64 50q3 3 7 4M64 637q3 3 7 4M233 244q-4 -8 -5 -18M380 326q5 3 12 4M256 502q3 -16 12 -29M519 496q-8 -9 -13 -21M122 140q13 -4 26 -1M255 232q-2 15 -8 29M233 13q16 0 29 -9M233 600q16 0 29 -9'/%3E%3Cpath stroke='%23fffdf6' stroke-opacity='.42' d='M443 319q-5 10 -14 16M142 220q-8 -10 -11 -22M301 -45q6 -15 2 -30M301 542q6 -15 2 -30M-52 -54q-8 -10 -15 -21M-52 533q-8 -10 -15 -21M535 -54q-8 -10 -15 -21M535 533q-8 -10 -15 -21M-37 327q-7 3 -13 9M550 327q-7 3 -13 9M161 329q10 -9 11 -23M-44 302q-5 7 -11 13M543 302q-5 7 -11 13M214 249q-5 3 -9 8M372 303q6 -8 14 -14M233 416q-4 -10 -1 -20M481 46q10 -10 13 -24M481 633q10 -10 13 -24M-2 129q5 8 14 10M585 129q5 8 14 10M520 -54q12 -11 28 -12M520 533q12 -11 28 -12M146 45q-2 14 6 25M146 632q-2 14 6 25M138 220q1 13 -6 24M2 -51q11 11 23 21M2 536q11 11 23 21M589 -51q11 11 23 21M589 536q11 11 23 21M156 131q-15 -7 -28 -17M452 411q-6 -3 -13 -1M22 518q-2 -5 -1 -11M609 518q-2 -5 -1 -11M449 246q15 -1 27 9M206 365q7 -6 15 -11M248 117q-7 12 -17 20M79 292q5 15 6 31M283 110q2 -11 10 -19M441 15q0 -11 -1 -21M441 602q0 -11 -1 -21M424 171q-8 -2 -15 0M400 -24q13 -7 27 -6M400 563q13 -7 27 -6M425 -60q0 -4 1 -9M425 527q0 -4 1 -9M113 78q-3 -3 -4 -7M268 -4q-3 -6 -8 -10M268 583q-3 -6 -8 -10M-15 89q1 5 -1 9M572 89q1 5 -1 9M123 354q-16 -1 -30 8M243 185q10 0 18 -7M54 138q4 0 8 0M641 138q4 0 8 0M336 204q5 -16 14 -29M333 424q-9 0 -19 0M-25 -15q-16 6 -31 13M-25 572q-16 6 -31 13M562 -15q-16 6 -31 13M562 572q-16 6 -31 13M518 416q8 4 16 6M470 373q11 9 15 23M512 331q-13 -3 -26 -5M-59 483q-5 -3 -12 -4M528 483q-5 -3 -12 -4M68 181q-3 -8 -2 -16'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='311' height='311'%3E%3Cfilter id='g' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.38' numOctaves='4' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .42 0 0 0 0 .31 0 0 0 0 .17 .3 0 0 0 -.11'/%3E%3C/filter%3E%3Crect width='311' height='311' filter='url(%23g)'/%3E%3C/svg%3E");
+}
+
+/* ---------- Artwork ---------- */
+
+.art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.is-painted .art { opacity: 1; }
+
+/* ---------- Name and button ---------- */
+
+.entrance {
+  position: absolute;
+  top: max(calc(var(--clear-y) * var(--vh)), env(safe-area-inset-top));
+  left: 0;
+  right: 0;
+  height: calc(var(--clear-h) * var(--vh));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(16px, calc(var(--clear-h) * .12 * var(--vh)), 52px);
+  pointer-events: none;
+}
+
+.name {
+  margin: 0;
+  /* The set name is 4.76em wide. */
+  font: 400 min(calc(var(--clear-w) * 1vw / 4.8), calc(var(--clear-h) * .37 * var(--vh)), 190px) / 1
+    "Kaisei Tokumin", "Hiragino Mincho ProN", "Yu Mincho", Georgia, serif;
+  font-kerning: none;
+  white-space: nowrap;
+}
+
+/* Spaced by eye, pair by pair: the open sides of A and V already hold air.
+   The last letter carries no trailing space, so the name sits truly centred. */
+.name span:nth-child(1) { letter-spacing: .185em; } /* A E */
+.name span:nth-child(2) { letter-spacing: .215em; } /* E V */
+.name span:nth-child(3) { letter-spacing: .2em; }   /* V U */
+.name span:nth-child(4) { letter-spacing: .25em; }  /* U M */
+
+.enter {
+  position: relative;
+  isolation: isolate;
+  min-width: 168px;
+  height: 52px;
+  padding: 0 40px 2px;
+  overflow: hidden;
+  border: 1px solid var(--ink);
+  border-radius: 0;
+  background: var(--ink);
+  color: #fff;
+  font: 400 15px / 1 "Kaisei Tokumin", "Hiragino Mincho ProN", "Yu Mincho", Georgia, serif;
+  letter-spacing: .36em;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color .7s var(--settle);
+}
+
+/* Cancels the space after the R. */
+.enter span { margin-right: -.36em; }
+
+/* Crimson drawn slowly across the black, like a loaded brush. */
+.enter::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  background: var(--crimson-deep);
+  transform: scaleX(0);
+  transform-origin: right;
+  transition: transform .7s var(--settle);
+}
+
+@media (hover: hover) {
+  .enter:hover { border-color: var(--crimson-deep); }
+  .enter:hover::before { transform: scaleX(1); transform-origin: left; }
+}
+
+.enter:active span { opacity: .7; }
+
+.enter:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 5px;
+}
+
+@media (max-height: 480px) {
+  .enter { height: 44px; min-width: 148px; }
+}
+
+/* ---------- Arrival ---------- */
+
+@media (prefers-reduced-motion: no-preference) {
+  .art { transition: opacity 1.6s ease-out; }
+  .name { animation: arrive 1.8s .15s var(--settle) backwards; }
+  .enter { animation: arrive 1.4s .9s var(--settle) backwards; }
+
+  @keyframes arrive {
+    from { opacity: 0; transform: translateY(8px); }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .enter,
+  .enter::before { transition: none; }
+}
