@@ -283,6 +283,9 @@ async function syncWhenQuiet() {
   if (!account) return;
   const { startSync } = await import('./account/sync.js');
   startSync();
+  // So that the headers say it when nothing is being saved. Without that, syncing goes on all the same.
+  import('./account/standing.js').then(({ watchTrouble }) => watchTrouble())
+    .catch((error) => console.warn('AEVUM: how the account stands cannot be shown.', error));
 }
 
 function startQuietly() {

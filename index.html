@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="css/dashboard.css">
   <link rel="stylesheet" href="css/shell.css">
   <!-- Opened at a section's own address, the entrance is not shown even for a moment. -->
-  <script>if (/^#(journal|calendar|expenses|refinement)(\/|$)/.test(location.hash)) document.documentElement.dataset.screen = 'section';</script>
+  <script>if (/^#(journal|calendar|expenses|refinement|backtest)(\/|$)/.test(location.hash)) document.documentElement.dataset.screen = 'section';</script>
   <!-- Signed in already, "or sign up" is not shown even for a moment. js/main.js has the last word. -->
   <script>try { if (localStorage.getItem('aevum-account')) document.documentElement.dataset.known = ''; } catch { /* storage is blocked */ }</script>
   <script type="module" src="js/main.js"></script>

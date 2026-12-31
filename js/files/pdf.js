@@ -51,7 +51,8 @@ export function createPdf() {
     const fits = (line) => ruler.measureText(line).width <= ROOM * 0.98;
     const lines = [];
     let line = '';
-    for (const word of text.split(/(?<= )/)) {
+    // Each with the space after it. Not split(/(?<= )/): Safari before 16.4 cannot read the file with that in it.
+    for (const word of text.match(/[^ ]* |[^ ]+$/g) ?? []) {
       if (fits(line + word.trimEnd())) {
         line += word;
         continue;

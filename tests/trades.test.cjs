@@ -236,6 +236,9 @@ const tests = {
     await row.getByLabel('Entry', { exact: true }).fill('100');
     await row.getByLabel('Stop loss').fill('90');
     await row.getByLabel('Exit', { exact: true }).fill('121');
+    // Without a direction it could as well be a loss.
+    assert.equal(await row.locator('.trade-suggested').isVisible(), false);
+    await row.getByLabel('Direction').selectOption('long');
     await row.getByText('Worked out from prices: 2.1R').waitFor();
     await flush(page);
     assert.equal((await recorded(page))[0].r, '');
@@ -466,6 +469,42 @@ const tests = {
     await page.getByText('No trades recorded.').waitFor();
     assert.deepEqual(await found(), [0, true, 0]);
     assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Add trade');
+  },
+
+  async 'an image pasted while writing about a trade is one of its screenshots'() {
+    const context = { permissions: ['clipboard-read', 'clipboard-write'] };
+    for (const more of [{}, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }]) {
+      const page = await openTrades({ ...context, ...more });
+      const row = await addTrade(page);
+      const copy = (others = {}) => page.evaluate(async (all) => {
+        const canvas = Object.assign(document.createElement('canvas'), { width: 60, height: 40 });
+        canvas.getContext('2d').fillRect(0, 0, 60, 40);
+        const png = await new Promise((resolve) => { canvas.toBlob(resolve); });
+        const items = Object.entries(all).map(([type, text]) => [type, new Blob([text], { type })]);
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': png, ...Object.fromEntries(items) })]);
+      }, others);
+      await copy();
+      const notes = row.getByLabel('Notes', { exact: true });
+      await notes.focus();
+      await page.keyboard.press('Control+v');
+      await page.getByText('Image added to trade 1.').waitFor();
+      const count = () => page.evaluate(async () => {
+        const [trade] = await recorded();
+        return (await store.images.list({ journalId: trade.journalId, tradeId: trade.id })).length;
+      });
+      assert.equal(await count(), 1);
+      await copy({ 'text/plain': 'a b', 'text/html': '<table><tr><td>a b</td></tr></table>' });
+      await page.keyboard.press('Control+v');
+      await page.getByText('The words were pasted and the picture left out.').waitFor();
+      assert.deepEqual([await notes.inputValue(), await count()], ['a b', 1]);
+      await notes.evaluate((node) => {
+        const data = new DataTransfer();
+        data.items.add(new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' }));
+        node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      });
+      await page.locator('.ui-notice', { hasText: 'report.pdf was not added. Only PNG' }).waitFor();
+      assert.equal(await count(), 1);
+    }
   },
 
   async 'the parts work together on the page of a day'() {

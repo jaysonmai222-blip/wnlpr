@@ -152,23 +152,27 @@ export function createGallery({ book: { images, subscribe }, journalId, tradeId 
   let count = 0;
   let total = 0;
 
-  function addFiles(files) {
-    if (!files.length) return;
+  /** Resolves to { added, refused }: how many, and a sentence about the first that was not. */
+  async function addFiles(files) {
+    if (!files.length) return { added: 0, refused: '' };
     if (!adding) {
       refused.replaceChildren();
       count = 0;
       total = 0;
     }
     total += files.length;
-    queue.push(...files.map((file) => ({ file, kind: kind.value })));
+    const refusals = [];
+    queue.push(...files.map((file) => ({ file, kind: kind.value, refusals })));
     adding ??= work();
+    await adding;
+    return { added: files.length - refusals.length, refused: refusals[0] ?? '' };
   }
 
   // One after another: decoding several large screenshots at once is hard on a phone.
   async function work() {
     let added = 0;
     while (queue.length) {
-      const next = queue.shift();
+      const { refusals, ...next } = queue.shift();
       count += 1;
       progress.textContent = total > 1 ? `Adding ${count} of ${total}` : 'Adding';
       try {
@@ -176,7 +180,7 @@ export function createGallery({ book: { images, subscribe }, journalId, tradeId 
         added += 1;
         if (!gone) take([...items.filter((other) => other.id !== item.id), item]);
       } catch (error) {
-        refuse(next.file, error);
+        refusals.push(refuse(next.file, error));
       }
     }
     adding = null;
@@ -191,7 +195,9 @@ export function createGallery({ book: { images, subscribe }, journalId, tradeId 
         addButton.focus();
       }, { kind: 'quiet' }));
     }
-    refused.querySelector('ul')?.append(el('li', {}, `${file.name || 'The image'} was not added. ${error.message}`));
+    const text = `${file.name || 'The image'} was not added. ${error.message}`;
+    refused.querySelector('ul')?.append(el('li', {}, text));
+    return text;
   }
 
   node.addEventListener('paste', (event) => {
@@ -408,6 +414,7 @@ export function createGallery({ book: { images, subscribe }, journalId, tradeId 
 
   return {
     node,
+    add: addFiles,
     idle: async () => { while (adding) await adding; },
     destroy() {
       gone = true;

@@ -8,7 +8,7 @@ import { isVisitor } from '../../data/whose.js';
 import { ARROW, drawing } from '../../marks.js';
 import { button, confirm, el, field, input, notify, textarea } from '../../ui.js';
 import { createAutosave } from './autosave.js';
-import { openExport } from './export.js';
+import { meansWords, readData, sayLeftOut } from './clipboard.js';
 import { createListField } from './listfield.js';
 import { createPage } from './page.js';
 import { createTagPicker } from './tags.js';
@@ -329,7 +329,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     return stored.every((each) => each !== false);
   }
 
-  /** Images taken off the page are kept until now, so that they could be put back. */
+  /** Images that have been off the page for a long time are deleted, see page.js. */
   async function tidy() {
     if (isVisitor()) return; // who only looked, and may delete nothing
     const now = await journals.get(id);
@@ -347,7 +347,10 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
 
   async function remove() {
     try {
-      const [listed, pictures] = await Promise.all([trades.list(id), images.list({ journalId: id })]);
+      const [listed, all, stored] = await Promise.all([trades.list(id), images.list({ journalId: id }), journals.get(id)]);
+      // Not those that were taken off the page and are only kept for a while.
+      const pictures = all.filter((image) => image.tradeId !== null || !stored?.page
+        || stored.page.some((part) => part.image === image.id));
       const parts = [listed.length && count(listed.length, 'trade'), pictures.length && count(pictures.length, 'screenshot')]
         .filter(Boolean);
       const sure = await confirm({
@@ -366,6 +369,39 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
       notify(error.message, { error: true });
     }
   }
+
+  // Read only when it is wanted; hardly any day is.
+  async function takeAway() {
+    await flush();
+    try {
+      const { openExport } = await import('./export.js');
+      if (!gone) openExport({ book, only: id });
+    } catch (error) {
+      console.error('AEVUM: the export could not be loaded.', error);
+      notify('The export could not be opened. Check the connection and try again.', { error: true });
+    }
+  }
+
+  // ---------- Pasting ----------
+
+  // The page and the trades take in what is pasted on them. This is for everywhere else on the day, above
+  // all straight after arriving, when the focus is on nothing in particular.
+  function onpaste(event) {
+    if (event.defaultPrevented || !event.clipboardData || document.querySelector('dialog[open]')) return;
+    if (isVisitor()) { // with the focus on nothing at all, which the gate leaves alone
+      import('../../account/door.js').then(({ openDoor }) => openDoor()).catch((error) => notify(error.message, { error: true }));
+      return;
+    }
+    const brought = readData(event.clipboardData);
+    if (event.target.closest?.('input, textarea, [contenteditable="true"]')) { // the words are the field's
+      if (meansWords(brought)) sayLeftOut(brought);
+      else if (brought.files.length) notify('Only words go in this field. Click on the page to paste an image there.', { error: true });
+      return;
+    }
+    event.preventDefault();
+    page.take(brought);
+  }
+  document.addEventListener('paste', onpaste);
 
   // ---------- Putting it together ----------
 
@@ -392,7 +428,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
       el('div', { class: 'journal-overview-trades' },
         el('p', { class: 'ui-hint' }, words.addUp), deals.node)),
     more,
-    el('div', { class: 'journal-end' }, !oneADay && button('Export this backtest', async () => { await flush(); openExport({ book, only: id }); }), button(words.remove, remove, { kind: 'danger' })),
+    el('div', { class: 'journal-end' }, !oneADay && button('Export this backtest', takeAway), button(words.remove, remove, { kind: 'danger' })),
     saveState);
 
   heading.set(first.date);
@@ -417,6 +453,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
       clearTimeout(fade);
       stop();
       removeEventListener('beforeunload', unload);
+      document.removeEventListener('paste', onpaste);
       const stored = flush().catch(() => false).then((all) => {
         if (all && !deleting) tidy().catch((error) => console.error('AEVUM: old images could not be cleared.', error));
         return all;

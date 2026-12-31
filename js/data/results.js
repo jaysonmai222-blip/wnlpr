@@ -37,12 +37,14 @@ export function summarise(summaries, from = null, to = null) {
   const total = {
     pnlCents: null, tradeCount: 0, wins: 0, losses: 0, breakeven: 0, winRate: null,
     winningDays: 0, losingDays: 0, neutralDays: 0, unrecordedDays: 0,
+    unrecordedTrades: 0, // without a P&L, on days with a result too
   };
   const days = { win: 'winningDays', loss: 'losingDays', neutral: 'neutralDays', unrecorded: 'unrecordedDays' };
   for (const { date, result } of summaries) {
     if ((from && date < from) || (to && date > to)) continue;
     if (result.pnlCents != null) total.pnlCents = (total.pnlCents ?? 0) + result.pnlCents;
     for (const key of ['tradeCount', 'wins', 'losses', 'breakeven']) total[key] += result[key];
+    total.unrecordedTrades += result.unrecorded;
     total[days[result.status]] += 1;
   }
   const decided = total.wins + total.losses;

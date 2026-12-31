@@ -96,7 +96,7 @@ const tests = {
     assert.deepEqual([got.counts.wins, got.counts.losses, got.counts.unrecorded], [1, 1, 1]);
     assert.deepEqual(got.all, {
       pnlCents: 43200, tradeCount: 12, wins: 6, losses: 3, breakeven: 0, winRate: 6 / 9,
-      winningDays: 5, losingDays: 1, neutralDays: 2, unrecordedDays: 2,
+      winningDays: 5, losingDays: 1, neutralDays: 2, unrecordedDays: 2, unrecordedTrades: 3,
     });
     assert.equal(got.some.pnlCents, 15000);
     assert.equal(got.none.pnlCents, null);
@@ -360,6 +360,36 @@ const tests = {
     }));
     const none = await visit(await shut.newPage());
     assert.equal((await none.evaluate(() => refusal(() => journals.list()))).code, 'unavailable');
+  },
+
+  async 'a database from before comes along as it is, and what was waiting to be sent still waits'() {
+    const page = await open();
+    const got = await page.evaluate(async () => {
+      const [{ MIGRATIONS }, { ask, openDatabase }] = await Promise.all(['schema', 'database'].map((name) => import(`/js/data/${name}.js`)));
+      const before = 4; // the version that had settings and no bases
+      const old = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('from-before', before);
+        request.onupgradeneeded = () => { for (const step of MIGRATIONS.slice(0, before)) step(request.result, request.transaction); };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = reject;
+      });
+      const rows = {
+        transactions: { id: 'p', date: '2026-02-02', amountCents: 5 }, settings: { id: 'trading', startingBalanceCents: 7 },
+        outbox: { key: ['transactions', 'p'], mark: 'm' }, synced: { key: ['transactions', 'p'], rev: 3, gone: false }, meta: { key: 'cursor', value: 3 },
+      };
+      const tx = old.transaction(Object.keys(rows), 'readwrite');
+      for (const [name, row] of Object.entries(rows)) await ask(tx.objectStore(name).put(row));
+      old.onversionchange = () => old.close(); // as an open tab does
+      const db = await openDatabase('from-before');
+      const now = {};
+      for (const name of Object.keys(rows)) [now[name]] = await ask(db.transaction(name).objectStore(name).getAll());
+      const bases = await ask(db.transaction('bases').objectStore('bases').count());
+      db.close();
+      return { rows, now, bases, version: [db.version, MIGRATIONS.length] };
+    });
+    assert.deepEqual(got.now, got.rows);
+    assert.equal(got.bases, 0);
+    assert.equal(got.version[0], got.version[1]);
   },
 
   async 'money'() {

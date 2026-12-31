@@ -59,6 +59,11 @@ export const MIGRATIONS = [
     db.createObjectStore('settings', { keyPath: 'id' });
     transaction.objectStore('meta').delete('cursor');
   },
+  // What the account last had of a record that has been changed here since, so that when another device
+  // has changed it too, it can be told who changed what. What was waiting to be sent already has none.
+  (db) => {
+    db.createObjectStore('bases', { keyPath: 'key' }); // [store, id] -> data; only beside an outbox entry
+  },
 ];
 
 // The Journal and the backtests are two books of the same make: days, their trades and their images,

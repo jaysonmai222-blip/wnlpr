@@ -5,6 +5,7 @@ import { editMoney, formatMoney, parseMoney } from '../../data/money.js';
 import { suggestR } from '../../data/results.js';
 import { button, confirm, el, errorState, field, input, notify, select, textarea, useStyles } from '../../ui.js';
 import { createAutosave } from './autosave.js';
+import { meansWords, readData, sayLeftOut } from './clipboard.js';
 import { createGallery } from './gallery.js';
 import { createTagPicker } from './tags.js';
 
@@ -158,7 +159,9 @@ function createRow(record, { book, sessionsId, onRemove }) {
 
     function suggest() {
       const typed = (key) => fields.get(key).control.value;
-      const worked = typed('r').trim() ? null : suggestR({
+      // Without a direction the prices alone do not say which way round the trade was.
+      const chosen = ['long', 'short'].includes(direction.control.value);
+      const worked = typed('r').trim() || !chosen ? null : suggestR({
         direction: direction.control.value, entry: typed('entry'), stop: typed('stop'), exit: typed('exit'),
       });
       suggested.hidden = worked === null;
@@ -211,6 +214,22 @@ function createRow(record, { book, sessionsId, onRemove }) {
       details,
       el('div', { class: 'trade-foot' }, state, retry, button('Delete trade', remove, { kind: 'danger' })),
     );
+    // An image pasted while writing about a trade is one of that trade's.
+    holder.addEventListener('paste', async (event) => {
+      if (event.defaultPrevented) return; // by the screenshots themselves
+      const brought = readData(event.clipboardData);
+      if (!brought.files.length || meansWords(brought)) {
+        if (!event.target.matches('input, textarea')) return;
+        event.stopPropagation();
+        if (brought.text) sayLeftOut(brought);
+        return;
+      }
+      event.preventDefault();
+      details.open = true;
+      const { added, refused } = await gallery.add(brought.files);
+      if (refused) notify(refused, { error: true });
+      else notify(`${added === 1 ? 'Image' : `${added} images`} added to trade ${number}.`);
+    });
     holder.addEventListener('input', suggest);
     holder.addEventListener('change', suggest);
     suggest();

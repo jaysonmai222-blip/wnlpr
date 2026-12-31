@@ -178,6 +178,9 @@ function createBook(names) {
   };
 
   const images = {
+    /** For an image that is shown before it has been stored: see add(). */
+    newId,
+
     get: async (id) => {
       const image = await getOne(names.images, id);
       return image && isHere(image) ? shown(image) : null;
@@ -190,10 +193,11 @@ function createBook(names) {
       return found.filter((image) => (coming || isHere(image)) && (tradeId === undefined || image.tradeId === tradeId)).sort(inOrder).map(shown);
     }),
 
-    async add({ journalId, tradeId = null, kind, caption, file }) {
+    async add({ id, journalId, tradeId = null, kind, caption, file }) {
+      if (id !== undefined && !isId(id)) throw invalid('id', 'That is not a usable id.');
       const fields = complete(IMAGE, { kind, caption }, ['kind']);
       const picture = await readPicture(file); // before the transaction, which would not wait for it
-      const image = stamped({ journalId, tradeId, ...fields, order: 0, ...picture });
+      const image = stamped({ journalId, tradeId, ...fields, order: 0, ...picture }, id);
       return write([names.journals, names.trades, names.images], async (store, changed) => {
         await find(store, names.journals, journalId);
         if (tradeId !== null) {
@@ -240,6 +244,32 @@ function createBook(names) {
       if (!image) return;
       await ask(store(names.images).delete(id));
       changed({ store: names.images, id, journalId: image.journalId });
+    }),
+
+    // An image, as list() gave it, that is on a page again. It counts as changed now, so that nothing and
+    // no other device clears it away; if that has happened already, it is put back from what is given.
+    async keep({ blob, ...image }) {
+      const bytes = await blob.arrayBuffer();
+      await write([names.journals, names.images], async (store, changed) => {
+        await find(store, names.journals, image.journalId);
+        const here = await ask(store(names.images).get(image.id));
+        await ask(store(names.images).put(touched(here ?? { ...image, bytes })));
+        changed({ store: names.images, id: image.id, journalId: image.journalId });
+      });
+    },
+
+    // Of the images named, those that the page as it is stored now does not show and that nobody has
+    // touched since `before`. Asked and deleted in one step, whatever other tabs are doing.
+    removeUnused: (journalId, ids, before) => write([names.journals, names.images], async (store, changed) => {
+      const { page } = await find(store, names.journals, journalId);
+      if (!page) return; // from before there was a page: all of them are shown
+      const used = new Set(page.map((part) => part.image));
+      for (const id of ids) {
+        const image = await ask(store(names.images).get(id));
+        if (image?.journalId !== journalId || image.tradeId !== null || used.has(id) || image.updatedAt > before) continue;
+        await ask(store(names.images).delete(id));
+        changed({ store: names.images, id, journalId });
+      }
     }),
   };
 

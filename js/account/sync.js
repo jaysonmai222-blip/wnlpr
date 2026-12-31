@@ -4,12 +4,14 @@
 //
 // A round: bring in, send, fetch images. The account refuses whatever this browser has not seen the
 // latest of, so the next round brings that in, puts the two together, and sends the result.
+// What the account last had of a record is kept beside it from its first change here until that change
+// is accepted (BASES), and shows which of the two sides changed what.
 
-import { OUTBOX, ask, read, subscribe, writeQuietly as quietly } from '../data/database.js';
+import { BASES, OUTBOX, ask, bare, read, subscribe, writeQuietly as quietly } from '../data/database.js';
 import { BOOKS, EVERYTHING, bookOf, roleOf } from '../data/schema.js';
 import { account } from '../data/whose.js';
 import { absorb } from './absorb.js';
-import { mergeJournals, mergeTrades, ownImages } from './merge.js';
+import { mergeChanges, mergeJournals, mergeTrades, ownImages } from './merge.js';
 import * as server from './server.js';
 
 const PAUSE = 1200; // ms after a change
@@ -18,7 +20,7 @@ const ROUNDS = 5;
 const SETTLE = 1500; // ms for a deletion to arrive with all that goes with it
 const MOST_ROWS = 100; // in one push
 const MOST_TEXT = 1500000;
-const ALL = [...EVERYTHING, OUTBOX, 'synced', 'waiting', 'meta'];
+const ALL = [...EVERYTHING, OUTBOX, BASES, 'synced', 'waiting', 'meta'];
 
 // A round belongs to whoever was signed in when it began. If that changes in the middle, nothing of
 // theirs may go into another account or another database.
@@ -99,19 +101,50 @@ function apply(all, device, cursor) {
   return writeQuietly(ALL, async (store, changed) => {
     const heard = new Set(); // what to tell the pages: 'store journalId'
     const say = (name, journalId = '') => heard.add(`${name} ${journalId}`);
-    const note = (name, id) => ask(store(OUTBOX).put({ key: [name, id], mark: random() }));
-    const settle = (name, id) => ask(store(OUTBOX).delete([name, id]));
+    const rebase = (name, id, data) => ask(store(BASES).put({ key: [name, id], data: bare(data) }));
+    // was: the record until now, which is what the account has unless it had been changed here before.
+    async function note(name, id, was) {
+      if (!(await ask(store(OUTBOX).getKey([name, id])))) await rebase(name, id, was);
+      await ask(store(OUTBOX).put({ key: [name, id], mark: random() }));
+    }
+    async function settle(name, id) {
+      await ask(store(OUTBOX).delete([name, id]));
+      await ask(store(BASES).delete([name, id]));
+    }
 
     const coming = Object.fromEntries(EVERYTHING.map((name) => [name, []]));
     for (const row of rows) {
       await ask(store('synced').put({ key: [row.store, row.id], rev: row.rev, gone: !row.data }));
-      // Our own, coming back: what is here is the same or newer.
+      // Our own, coming back: what is here is the same or newer. The answer to it may have been lost.
+      if (row.device === device && await ask(store(OUTBOX).getKey([row.store, row.id]))) {
+        if (row.data) await rebase(row.store, row.id, row.data);
+        else await ask(store(BASES).delete([row.store, row.id]));
+      }
       if (row.device !== device || row.back) coming[row.store]?.push(row);
     }
     const look = async (name, id) => ({
       here: await ask(store(name).get(id)),
       unsent: Boolean(await ask(store(OUTBOX).get([name, id]))),
+      base: (await ask(store(BASES).get([name, id])))?.data,
     });
+
+    // Of the images on either page of a day: gone, those that were deleted, so that no page is given a
+    // place without its image; edited, those deleted on one side only, and wanted by the other.
+    async function imagesOn(name, mine, theirs) {
+      const [gone, edited] = [new Set(), new Set()];
+      const [here, there] = [mine, theirs].map(({ page }) => (page ?? []).flatMap(({ image }) => image ?? []));
+      for (const id of new Set([...here, ...there])) {
+        const last = latest.get(`${name} ${id}`);
+        const row = last?.device === device && !last.back ? null : last;
+        const { here: image, unsent } = await look(name, id);
+        if (row?.data ? !image && unsent : row && image?.bytes && unsent) edited.add(id);
+        else if (row?.data || (image && !row)) continue;
+        else if (!image && unsent) gone.add(id);
+        // One that the account's page shows may be on its way back, with a day that was wanted after all.
+        else if (!there.includes(id) && (row || (await ask(store('synced').get([name, id])))?.gone)) gone.add(id);
+      }
+      return { gone, edited };
+    }
 
     // Whatever belonged to a day or trade that is gone goes too.
     async function clear(name, index, id) {
@@ -125,20 +158,20 @@ function apply(all, device, cursor) {
 
     // Unless whoever deleted it did not know of something in it: what has not been sent yet, or was
     // sent and not deleted along with it. Then it is kept whole, and sent again.
-    async function keep(name, index, id) {
+    async function keep(name, index, id, here) {
       const children = [];
       for (const each of roleOf(name) === 'journals' ? [bookOf(name).trades, bookOf(name).images] : [bookOf(name).images]) {
-        for (const { id: child, bytes } of await ask(store(each).index(index).getAll(id))) {
-          if (roleOf(each) !== 'images' || bytes) children.push([each, child]); // an image that never arrived is gone
+        for (const child of await ask(store(each).index(index).getAll(id))) {
+          if (roleOf(each) !== 'images' || child.bytes) children.push([each, child.id, child]); // an image that never arrived is gone
         }
       }
-      const unsent = await Promise.all([[name, id], ...children].map((key) => ask(store(OUTBOX).getKey(key))));
+      const unsent = await Promise.all([[name, id], ...children].map(([each, child]) => ask(store(OUTBOX).getKey([each, child]))));
       const overlooked = children.some(([each, child]) => {
         const row = latest.get(`${each} ${child}`);
         return !row || row.data?.[index] === id;
       });
       if (!overlooked && !unsent.some(Boolean)) return false;
-      for (const key of [[name, id], ...children]) await note(...key);
+      for (const each of [[name, id, here], ...children]) await note(...each);
       return true;
     }
 
@@ -151,9 +184,9 @@ function apply(all, device, cursor) {
       const certain = []; // as the account has them
       const mixed = []; // with something of ours in them
       for (const { id, data } of coming[book.journals]) {
-        const { here, unsent } = await look(book.journals, id);
+        const { here, unsent, base } = await look(book.journals, id);
         if (!data) {
-          if (here && await keep(book.journals, 'journalId', id)) continue;
+          if (here && await keep(book.journals, 'journalId', id, here)) continue;
           if (unsent) await settle(book.journals, id);
           if (!here) continue;
           await ask(store(book.journals).delete(id));
@@ -164,14 +197,19 @@ function apply(all, device, cursor) {
         }
         let next = data;
         if (here && unsent) {
-          const [kept, other] = here.updatedAt > data.updatedAt ? [here, data] : [data, here];
           const pictures = await imagesOf(id);
-          next = mergeJournals(kept, other, { keptImages: pictures, otherImages: pictures });
+          if (base) {
+            next = mergeChanges(base, here, data, { pictures, ...await imagesOn(book.images, here, data) });
+          } else {
+            const [kept, other] = here.updatedAt > data.updatedAt ? [here, data] : [data, here];
+            next = mergeJournals(kept, other, { keptImages: pictures, otherImages: pictures });
+          }
         }
         if (next === data) {
           await settle(book.journals, id);
           certain.push(data);
         } else {
+          await rebase(book.journals, id, data);
           mixed.push({ journal: next, dates: [next.date, here.date, data.date] });
         }
       }
@@ -220,9 +258,9 @@ function apply(all, device, cursor) {
       const role = roleOf(name);
       const book = bookOf(name);
       for (const { id, data } of coming[name]) {
-        const { here, unsent } = await look(name, id);
+        const { here, unsent, base } = await look(name, id);
         if (!data) {
-          if (here && (role === 'trades' ? await keep(name, 'tradeId', id)
+          if (here && (role === 'trades' ? await keep(name, 'tradeId', id, here)
             : unsent && (role !== 'images' || here.bytes))) continue;
           if (unsent) await settle(name, id);
           if (!here) continue;
@@ -235,10 +273,12 @@ function apply(all, device, cursor) {
         let next = data;
         if (here && unsent) {
           const newer = here.updatedAt > data.updatedAt;
-          if (role === 'trades') next = newer ? mergeTrades(here, data) : mergeTrades(data, here);
-          else if (newer) continue;
+          if (base) next = mergeChanges(base, bare(here), data);
+          else if (role === 'trades') next = newer ? mergeTrades(here, data) : mergeTrades(data, here);
+          else if (newer) next = here;
         }
         if (next === data) await settle(name, id);
+        else await rebase(name, id, data);
         if (role === 'trades' || role === 'images') {
           const journalId = await home(next, book);
           const lost = !journalId || (next.tradeId && !(await ask(store(book.trades).getKey(next.tradeId))));
@@ -249,7 +289,7 @@ function apply(all, device, cursor) {
           }
           if (journalId !== next.journalId) {
             next = { ...next, journalId };
-            await note(name, id);
+            await note(name, id, data);
           }
         }
         if (role === 'images') {
@@ -307,16 +347,20 @@ async function send(device, problems) {
     const revs = new Map(accepted.map((each) => [`${each.store} ${each.id}`, each.rev]));
     if (accepted.length < changes.length) behind = true;
     const done = changes.filter((change) => revs.has(`${change.store} ${change.id}`));
-    await writeQuietly(['synced'], async (store) => {
+    await writeQuietly(['synced', BASES], async (store) => {
       for (const { store: name, id, data } of done) {
         await ask(store('synced').put({ key: [name, id], rev: revs.get(`${name} ${id}`), gone: !data }));
+        // Whatever has been changed since is a change to this.
+        await ask(data ? store(BASES).put({ key: [name, id], data }) : store(BASES).delete([name, id]));
       }
     });
     for (const { store, id, data } of done) if (roleOf(store) === 'images' && !data) await dropImage(id);
-    await writeQuietly([OUTBOX], async (store) => {
+    await writeQuietly([OUTBOX, BASES], async (store) => {
       for (const { store: name, id, mark } of done) {
         const entry = await ask(store(OUTBOX).get([name, id]));
-        if (entry?.mark === mark) await ask(store(OUTBOX).delete([name, id])); // else changed again meanwhile
+        if (entry?.mark !== mark) continue; // changed again meanwhile
+        await ask(store(OUTBOX).delete([name, id]));
+        await ask(store(BASES).delete([name, id]));
       }
     });
   }
