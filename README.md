@@ -1,6 +1,8 @@
 # AEVUM
 
-A personal trading journal. So far this is only the entrance screen: an ink tree, falling crimson leaves, the name and an ENTER button. The button is not connected to anything yet.
+A personal trading journal. The entrance is an ink tree with falling crimson leaves, the name and an ENTER button. ENTER descends through the painting to the dashboard, which has four cards: Journal, Calendar, Expenses and Refinement. The pages behind the cards are not built yet, and nothing is stored.
+
+How it is put together, the design system and what is left to do: [docs/PROJECT.md](docs/PROJECT.md).
 
 ## Run it
 
@@ -8,20 +10,16 @@ A personal trading journal. So far this is only the entrance screen: an ink tree
 python3 -m http.server
 ```
 
-Then open http://localhost:8000. It has to be served; opening `index.html` straight from disk will show the name and button without the artwork. There is nothing to install or build.
+Then open http://localhost:8000. It has to be served; opening `index.html` straight from disk shows the name and button without the artwork. There is nothing to install or build.
 
-## Files
+## Test it
 
-| File | What it does |
-| --- | --- |
-| `index.html` | The page: name, button and three canvases |
-| `styles.css` | Paper, type, button and arrival |
-| `js/main.js` | Measures the screen, has the art painted, starts and stops the motion, drifts the layers with the mouse |
-| `js/layout.js` | Where everything sits; the art and the page share these numbers |
-| `js/art/tree.js` | Paints the tree |
-| `js/art/leaf.js` | Draws the leaves |
-| `js/motion.js` | The wind and the leaves it carries |
-| `fonts/` | Kaisei Tokumin, with its licence (SIL Open Font License) |
-| `vercel.json` | Tells Vercel to serve the files as they are |
+```
+node tests/entrance.test.cjs
+```
 
-People who ask their device for less motion see a still picture.
+This needs [Playwright](https://playwright.dev) and its Chromium installed; the site itself does not. Add words to run only the tests whose names contain them all, as in `node tests/entrance.test.cjs keyboard`.
+
+## Licence of the font
+
+Kaisei Tokumin is under the SIL Open Font License; its licence is in `fonts/`.
