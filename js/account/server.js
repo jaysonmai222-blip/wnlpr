@@ -1,6 +1,7 @@
 // Everything asked of Supabase. The rules on its side are in supabase/schema.sql.
 
 import { SUPABASE } from '../config.js';
+import { bookOf } from '../data/schema.js';
 import { account } from '../data/whose.js';
 
 const WAIT = 30000; // ms for an answer
@@ -101,10 +102,11 @@ export async function pull(rev, filter = '') {
 
 /** A day or a trade with all that belongs to it, whenever it was written. */
 export async function pullWhole(store, id) {
+  const { journals, trades, images } = bookOf(store);
   const is = `eq.${encodeURIComponent(id)}`;
   return [
     ...await pull(0, `&store=eq.${store}&id=${is}`),
-    ...await pull(0, `&store=in.(trades,images)&data->>${store === 'journals' ? 'journalId' : 'tradeId'}=${is}`),
+    ...await pull(0, `&store=in.(${trades},${images})&data->>${store === journals ? 'journalId' : 'tradeId'}=${is}`),
   ];
 }
 

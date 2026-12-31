@@ -5,7 +5,7 @@
 import { accountLink } from './account/door.js';
 import { startGate } from './account/gate.js';
 import { ARROW, brandLetters, drawing } from './marks.js';
-import { TITLES, addressOf } from './router.js';
+import { TITLES, WITHIN, addressOf } from './router.js';
 import { el, errorState, loading, useStyles } from './ui.js';
 
 const PATIENCE = 300; // ms before "Loading" is worth showing
@@ -30,7 +30,7 @@ export function createShell({ go }) {
     }, ...children);
   }
 
-  const links = Object.entries(TITLES)
+  const links = Object.entries(TITLES).filter(([section]) => !WITHIN[section])
     .map(([section, title]) => link(section, { class: 'shell-link', dataset: { section } }, title));
   const header = el('header', { class: 'shell-header' },
     link('dashboard', { class: 'brand shell-brand', 'aria-label': 'AEVUM, back to the dashboard' }, brandLetters()),

@@ -140,7 +140,7 @@ async function visit(page, address = '/blank') {
         const records = name ? await database.ask(db.transaction(store).objectStore(store).getAll())
           : await database.read([store], (open) => database.ask(open(store).getAll()));
         out[store] = records.map(({ bytes, ...record }) => sorted({
-          ...record, ...(store === 'images' && { sum: bytes ? new Uint8Array(bytes).reduce((sum, byte) => (sum * 31 + byte) % 1e9, 7) : null }),
+          ...record, ...(/images$/i.test(store) && { sum: bytes ? new Uint8Array(bytes).reduce((sum, byte) => (sum * 31 + byte) % 1e9, 7) : null }),
         }));
       }
       db?.close();
@@ -446,6 +446,51 @@ const tests = {
     // The files are gone as well.
     const files = await a.evaluate(async (ids) => Promise.all(ids.map((id) => refusal(() => server.fetchImage(id)))), [day.image, second.image]);
     assert.deepEqual(files.map((each) => each?.code), ['gone', 'gone']);
+  },
+
+  async 'backtests go both ways, several of one day, and never into the Journal'() {
+    const { a, b } = await pair();
+    await makeDay(a, '2026-04-01', 'the real day');
+    const made = await a.evaluate(async () => {
+      const { journals: days, trades: deals, images: charts } = backtestBook;
+      const ids = [];
+      for (const text of ['first try', 'second try']) {
+        const { id } = await days.create({ date: '2026-04-01' });
+        const trade = await deals.create(id, { pnlCents: -500 });
+        const image = await charts.add({ journalId: id, kind: 'page', file: await picture() });
+        await charts.add({ journalId: id, tradeId: trade.id, kind: 'entry', file: await picture('blue') });
+        await days.update(id, { page: [{ text }, { image: image.id }] });
+        ids.push(id);
+      }
+      return ids;
+    });
+    await sync(a, b);
+    const there = await same(a, b);
+    assert.deepEqual([there.journals, there.trades, there.images, there.backtests, there.backtestTrades, there.backtestImages]
+      .map((records) => records.length), [1, 1, 1, 2, 2, 4]);
+    assert.ok(there.backtestImages.every(({ sum }) => sum), 'a chart is without its bytes');
+
+    // Written on at both, then one deleted here while the other device writes on it.
+    const add = (page, id, text) => page.evaluate(async ([which, more]) => {
+      const { page: blocks } = await backtestBook.journals.get(which);
+      await backtestBook.journals.update(which, { page: [...blocks, { text: more }] });
+    }, [id, text]);
+    await add(a, made[0], 'from a');
+    await add(b, made[0], 'from b');
+    await sync(a, b, a);
+    const both = (await same(a, b)).backtests.find(({ id }) => id === made[0]);
+    assert.ok(['first try', 'from a', 'from b'].every((text) => both.page.some((part) => part.text?.includes(text))));
+    await a.evaluate((id) => backtestBook.journals.remove(id), made[0]);
+    await add(b, made[0], 'still wanted');
+    await sync(a, b, a, b);
+    const back = await same(a, b);
+    assert.deepEqual([back.backtests.length, back.backtestTrades.length, back.backtestImages.length], [2, 2, 4]);
+    assert.deepEqual([back.journals, back.trades, back.images], [there.journals, there.trades, there.images]);
+
+    for (const id of made) await b.evaluate((which) => backtestBook.journals.remove(which), id);
+    await sync(b, a);
+    const left = await same(a, b);
+    assert.deepEqual([left.backtests.length, left.backtestTrades.length, left.backtestImages.length, left.journals.length], [0, 0, 0, 1]);
   },
 
   async 'more rows than one answer or one push holds'() {
@@ -757,9 +802,9 @@ const tests = {
     const day = await makeDay(a, '2026-05-04', 'start');
     await sync(a, b);
     await a.evaluate(async (date) => {
-      const [{ createDay }, { pageOf }] = await Promise.all([import('/js/sections/journal/day.js'), import('/js/sections/journal/earlier.js')]);
+      const [{ createDay }, { pageOf }, { JOURNAL }] = await Promise.all(['day', 'earlier', 'books'].map((name) => import(`/js/sections/journal/${name}.js`)));
       const journal = await journals.byDate(date);
-      window.day = createDay({ journal, blocks: pageOf(journal, []), back() {}, onMove() {}, onRemoved() {}, onLost() {} });
+      window.day = createDay({ book: JOURNAL, journal, blocks: pageOf(journal, []), back() {}, onMove() {}, onRemoved() {}, onLost() {} });
       document.body.append(window.day.node);
     }, '2026-05-04');
     const sheet = a.locator('.page-sheet[contenteditable=true]');

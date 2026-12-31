@@ -2,7 +2,6 @@
 // a list of { text } (its lines parted by line breaks) and { image: id }, never as HTML.
 
 import { joinPages } from '../../account/merge.js';
-import { images } from '../../data/store.js';
 import { isVisitor, onAccount } from '../../data/whose.js';
 import { button, el, notify, openDialog, useStyles } from '../../ui.js';
 
@@ -58,7 +57,7 @@ export function readPage(root) {
  * Also gives idle(), which resolves when no image is being added any more, and tidy(blocks),
  * which deletes the images that the stored page no longer shows.
  */
-export function createPage({ journalId, value, onchange }) {
+export function createPage({ book: { images, words }, journalId, value, onchange }) {
   let gone = false;
   let adding = 0;
   let typed = 0; // when something was last written here
@@ -67,8 +66,8 @@ export function createPage({ journalId, value, onchange }) {
   const urls = new Map(); // image id -> object URL
 
   const sheet = el('div', {
-    class: 'page-sheet', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Journal page',
-    'data-hint': 'Write as the day goes. Paste your charts anywhere.', contentEditable: 'true', spellcheck: true,
+    class: 'page-sheet', role: 'textbox', 'aria-multiline': 'true', 'aria-label': words.page,
+    'data-hint': words.hint, contentEditable: 'true', spellcheck: true,
   });
   const file = el('input', {
     type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', multiple: true, hidden: true,

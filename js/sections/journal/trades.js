@@ -1,6 +1,5 @@
 // The day's trades: a line each, which opens in place into its form. Everything written saves itself.
 
-import { images, subscribe, trades } from '../../data/store.js';
 import { TRADE, clean } from '../../data/schema.js';
 import { editMoney, formatMoney, parseMoney } from '../../data/money.js';
 import { suggestR } from '../../data/results.js';
@@ -26,8 +25,9 @@ const DETAILS = ['size', 'entry', 'stop', 'target', 'exit', 'session', 'setup', 
   'management', 'quality', 'mistakes', 'notes', 'hypothetical'];
 const detailed = (trade) => trade.tags.length > 0 || DETAILS.some((key) => trade[key]);
 
-/** One trade. list gives { sessionsId, onRemove(row) }. */
-function createRow(record, { sessionsId, onRemove }) {
+/** One trade. list gives { book, sessionsId, onRemove(row) }. */
+function createRow(record, { book, sessionsId, onRemove }) {
+  const { trades, images } = book;
   const { id, journalId } = record;
   let known = record; // as last stored
   let number = 0;
@@ -143,7 +143,7 @@ function createRow(record, { sessionsId, onRemove }) {
     const words = (key, label, props, options) => add(key, label, textarea(props), options);
 
     const direction = add('direction', 'Direction', select(DIRECTIONS));
-    const pnl = add('pnlCents', 'Realized P&L', input({ placeholder: 'Not recorded' }), // phones' number pads have no minus
+    const pnl = add('pnlCents', book.words.pnl, input({ placeholder: 'Not recorded' }), // phones' number pads have no minus
       { parse: parseMoney, text: editMoney, hint: '$0 is a break-even' });
     const r = add('r', 'R multiple', input({}));
 
@@ -174,7 +174,7 @@ function createRow(record, { sessionsId, onRemove }) {
         form.set('tags', tags);
       },
     });
-    const gallery = createGallery({ journalId, tradeId: id, title: 'Screenshots' });
+    const gallery = createGallery({ book, journalId, tradeId: id, title: 'Screenshots' });
 
     const group = (name, className, ...children) => {
       const title = el('h4', { class: 'trade-group-title', id: `${holder.id}-${name.split(' ')[0]}` }, name);
@@ -278,7 +278,8 @@ function createRow(record, { sessionsId, onRemove }) {
   };
 }
 
-export function createTrades({ journalId, onCount = () => {} }) {
+export function createTrades({ book, journalId, onCount = () => {} }) {
+  const { trades, subscribe } = book;
   const rows = new Map();
   const forgotten = new Set(); // deleted here; an older reading may still hold them
   let gone = false;
@@ -303,7 +304,7 @@ export function createTrades({ journalId, onCount = () => {} }) {
     }
     current.forEach((record, i) => {
       if (rows.has(record.id)) rows.get(record.id).take(record);
-      else rows.set(record.id, createRow(record, { sessionsId: sessions.id, onRemove }));
+      else rows.set(record.id, createRow(record, { book, sessionsId: sessions.id, onRemove }));
       const row = rows.get(record.id);
       row.setNumber(i + 1);
       // Only moved when out of place: moving a field being typed in would take its focus.

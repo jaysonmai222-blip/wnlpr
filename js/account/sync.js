@@ -6,7 +6,7 @@
 // latest of, so the next round brings that in, puts the two together, and sends the result.
 
 import { OUTBOX, ask, read, subscribe, writeQuietly as quietly } from '../data/database.js';
-import { EVERYTHING } from '../data/store.js';
+import { BOOKS, EVERYTHING, bookOf, roleOf } from '../data/schema.js';
 import { account } from '../data/whose.js';
 import { absorb } from './absorb.js';
 import { mergeJournals, mergeTrades, ownImages } from './merge.js';
@@ -71,16 +71,16 @@ async function whoAndWhere() {
 // What was deleted here while another device was writing on it, not knowing. It is wanted, so it comes
 // back, and with everything that belongs to it, which this browser has let go of.
 async function wanted(rows, device) {
-  const ids = { journals: new Set(), trades: new Set() };
+  const ids = Object.fromEntries(BOOKS.flatMap(({ journals, trades }) => [[journals, new Set()], [trades, new Set()]]));
   for (const { store, id, data, device: from } of rows) {
     if (!data || from === device) continue;
-    if (store in ids) ids[store].add(id);
-    if (data.journalId) ids.journals.add(data.journalId);
-    if (data.tradeId) ids.trades.add(data.tradeId);
+    ids[store]?.add(id);
+    if (data.journalId) ids[bookOf(store).journals].add(data.journalId);
+    if (data.tradeId) ids[bookOf(store).trades].add(data.tradeId);
   }
-  const deleted = await read(['journals', 'trades', OUTBOX], async (store) => {
+  const deleted = await read([...Object.keys(ids), OUTBOX], async (store) => {
     const found = [];
-    for (const name of ['journals', 'trades']) {
+    for (const name of Object.keys(ids)) {
       for (const id of ids[name]) {
         if (!(await ask(store(name).getKey(id))) && await ask(store(OUTBOX).getKey([name, id]))) found.push([name, id]);
       }
@@ -127,9 +127,9 @@ function apply(all, device, cursor) {
     // sent and not deleted along with it. Then it is kept whole, and sent again.
     async function keep(name, index, id) {
       const children = [];
-      for (const each of name === 'journals' ? ['trades', 'images'] : ['images']) {
+      for (const each of roleOf(name) === 'journals' ? [bookOf(name).trades, bookOf(name).images] : [bookOf(name).images]) {
         for (const { id: child, bytes } of await ask(store(each).index(index).getAll(id))) {
-          if (each !== 'images' || bytes) children.push([each, child]); // an image that never arrived is gone
+          if (roleOf(each) !== 'images' || bytes) children.push([each, child]); // an image that never arrived is gone
         }
       }
       const unsent = await Promise.all([[name, id], ...children].map((key) => ask(store(OUTBOX).getKey(key))));
@@ -142,102 +142,106 @@ function apply(all, device, cursor) {
       return true;
     }
 
-    // ----- Journals -----
-    const incomingImages = coming.images.filter((row) => row.data).map((row) => row.data);
-    const imagesOf = async (id) => ownImages([
-      ...await ask(store('images').index('journalId').getAll(id)), ...incomingImages,
-    ].filter((image, i, all) => all.findIndex((other) => other.id === image.id) === i), id);
-    const certain = []; // as the account has them
-    const mixed = []; // with something of ours in them
-    for (const { id, data } of coming.journals) {
-      const { here, unsent } = await look('journals', id);
-      if (!data) {
-        if (here && await keep('journals', 'journalId', id)) continue;
-        if (unsent) await settle('journals', id);
-        if (!here) continue;
-        await ask(store('journals').delete(id));
-        await clear('trades', 'journalId', id);
-        await clear('images', 'journalId', id);
-        say('journals');
-        continue;
+    // ----- The days of each book -----
+    for (const book of BOOKS) {
+      const incomingImages = coming[book.images].filter((row) => row.data).map((row) => row.data);
+      const imagesOf = async (id) => ownImages([
+        ...await ask(store(book.images).index('journalId').getAll(id)), ...incomingImages,
+      ].filter((image, i, all) => all.findIndex((other) => other.id === image.id) === i), id);
+      const certain = []; // as the account has them
+      const mixed = []; // with something of ours in them
+      for (const { id, data } of coming[book.journals]) {
+        const { here, unsent } = await look(book.journals, id);
+        if (!data) {
+          if (here && await keep(book.journals, 'journalId', id)) continue;
+          if (unsent) await settle(book.journals, id);
+          if (!here) continue;
+          await ask(store(book.journals).delete(id));
+          await clear(book.trades, 'journalId', id);
+          await clear(book.images, 'journalId', id);
+          say(book.journals);
+          continue;
+        }
+        let next = data;
+        if (here && unsent) {
+          const [kept, other] = here.updatedAt > data.updatedAt ? [here, data] : [data, here];
+          const pictures = await imagesOf(id);
+          next = mergeJournals(kept, other, { keptImages: pictures, otherImages: pictures });
+        }
+        if (next === data) {
+          await settle(book.journals, id);
+          certain.push(data);
+        } else {
+          mixed.push({ journal: next, dates: [next.date, here.date, data.date] });
+        }
       }
-      let next = data;
-      if (here && unsent) {
-        const [kept, other] = here.updatedAt > data.updatedAt ? [here, data] : [data, here];
-        const pictures = await imagesOf(id);
-        next = mergeJournals(kept, other, { keptImages: pictures, otherImages: pictures });
+      // All out before any goes in, or two that trade days would collide on the way.
+      for (const { id } of [...certain, ...mixed.map(({ journal }) => journal)]) await ask(store(book.journals).delete(id));
+      const onDay = async (date) => (book.oneADay ? ask(store(book.journals).index('date').get(date)) : undefined);
+      const became = async (loser, winner) => ask(store('meta').put({ key: `became ${loser.id}`, value: winner.id }));
+      for (let journal of certain) {
+        const other = await onDay(journal.date); // begun here, not knowing of the other
+        if (other) {
+          journal = await absorb(store, journal, other, { note, more: incomingImages });
+          await became(other, journal);
+          say(book.trades, journal.id);
+          say(book.images, journal.id);
+        }
+        await ask(store(book.journals).put(journal));
+        say(book.journals);
       }
-      if (next === data) {
-        await settle('journals', id);
-        certain.push(data);
-      } else {
-        mixed.push({ journal: next, dates: [next.date, here.date, data.date] });
+      for (const { journal, dates } of mixed) {
+        // One of the two may have been given another day, and its old one to some other journal.
+        for (const date of dates) {
+          journal.date = date;
+          if (!(await onDay(date))) break;
+          journal.date = dates[0];
+        }
+        const other = await onDay(journal.date);
+        if (other) {
+          await ask(store(book.journals).put(await absorb(store, other, journal, { note, more: incomingImages })));
+          await became(journal, other);
+          say(book.trades, other.id);
+          say(book.images, other.id);
+        } else {
+          await ask(store(book.journals).put(journal));
+        }
+        say(book.journals);
       }
-    }
-    // All out before any goes in, or two that trade days would collide on the way.
-    for (const { id } of [...certain, ...mixed.map(({ journal }) => journal)]) await ask(store('journals').delete(id));
-    const onDay = async (date) => ask(store('journals').index('date').get(date));
-    const became = async (loser, winner) => ask(store('meta').put({ key: `became ${loser.id}`, value: winner.id }));
-    for (let journal of certain) {
-      const other = await onDay(journal.date); // begun here, not knowing of the other
-      if (other) {
-        journal = await absorb(store, journal, other, { note, more: incomingImages });
-        await became(other, journal);
-        say('trades', journal.id);
-        say('images', journal.id);
-      }
-      await ask(store('journals').put(journal));
-      say('journals');
-    }
-    for (const { journal, dates } of mixed) {
-      // One of the two may have been given another day, and its old one to some other journal.
-      for (const date of dates) {
-        journal.date = date;
-        if (!(await onDay(date))) break;
-        journal.date = dates[0];
-      }
-      const other = await onDay(journal.date);
-      if (other) {
-        await ask(store('journals').put(await absorb(store, other, journal, { note, more: incomingImages })));
-        await became(journal, other);
-        say('trades', other.id);
-        say('images', other.id);
-      } else {
-        await ask(store('journals').put(journal));
-      }
-      say('journals');
     }
 
     // ----- The rest -----
-    async function home(record) {
-      if (await ask(store('journals').getKey(record.journalId))) return record.journalId;
+    async function home(record, { journals }) {
+      if (await ask(store(journals).getKey(record.journalId))) return record.journalId;
       const moved = (await ask(store('meta').get(`became ${record.journalId}`)))?.value;
-      return moved && await ask(store('journals').getKey(moved)) ? moved : null;
+      return moved && await ask(store(journals).getKey(moved)) ? moved : null;
     }
-    for (const name of ['trades', 'images', 'tags', 'transactions']) {
+    for (const name of EVERYTHING.filter((each) => roleOf(each) !== 'journals')) {
+      const role = roleOf(name);
+      const book = bookOf(name);
       for (const { id, data } of coming[name]) {
         const { here, unsent } = await look(name, id);
         if (!data) {
-          if (here && (name === 'trades' ? await keep('trades', 'tradeId', id)
-            : unsent && (name !== 'images' || here.bytes))) continue;
+          if (here && (role === 'trades' ? await keep(name, 'tradeId', id)
+            : unsent && (role !== 'images' || here.bytes))) continue;
           if (unsent) await settle(name, id);
           if (!here) continue;
           await ask(store(name).delete(id));
-          if (name === 'images') await ask(store('waiting').delete(id));
-          if (name === 'trades') await clear('images', 'tradeId', id);
+          if (role === 'images') await ask(store('waiting').delete(id));
+          if (role === 'trades') await clear(book.images, 'tradeId', id);
           say(name, here.journalId);
           continue;
         }
         let next = data;
         if (here && unsent) {
           const newer = here.updatedAt > data.updatedAt;
-          if (name === 'trades') next = newer ? mergeTrades(here, data) : mergeTrades(data, here);
+          if (role === 'trades') next = newer ? mergeTrades(here, data) : mergeTrades(data, here);
           else if (newer) continue;
         }
         if (next === data) await settle(name, id);
-        if (name === 'trades' || name === 'images') {
-          const journalId = await home(next);
-          const lost = !journalId || (next.tradeId && !(await ask(store('trades').getKey(next.tradeId))));
+        if (role === 'trades' || role === 'images') {
+          const journalId = await home(next, book);
+          const lost = !journalId || (next.tradeId && !(await ask(store(book.trades).getKey(next.tradeId))));
           if (lost) { // its day or trade was deleted; whoever made it brings all of it back
             await ask(store(name).delete(id));
             await settle(name, id);
@@ -248,9 +252,9 @@ function apply(all, device, cursor) {
             await note(name, id);
           }
         }
-        if (name === 'images') {
+        if (role === 'images') {
           if (here?.bytes) next = { ...next, bytes: here.bytes };
-          else await ask(store('waiting').put({ id }));
+          else await ask(store('waiting').put({ id, store: name }));
         }
         await ask(store(name).put(next));
         say(name, next.journalId);
@@ -308,7 +312,7 @@ async function send(device, problems) {
         await ask(store('synced').put({ key: [name, id], rev: revs.get(`${name} ${id}`), gone: !data }));
       }
     });
-    for (const { store, id, data } of done) if (store === 'images' && !data) await dropImage(id);
+    for (const { store, id, data } of done) if (roleOf(store) === 'images' && !data) await dropImage(id);
     await writeQuietly([OUTBOX], async (store) => {
       for (const { store: name, id, mark } of done) {
         const entry = await ask(store(OUTBOX).get([name, id]));
@@ -319,9 +323,9 @@ async function send(device, problems) {
 
   // What went with a day or a trade goes right after it, and in one piece, so that the other devices
   // see that it was all deleted.
-  async function sendDeletions() {
+  async function sendDeletions({ trades, images }) {
     const changes = [];
-    for (const [name, id] of keys.filter(([store]) => store === 'trades' || store === 'images')) {
+    for (const [name, id] of keys.filter(([store]) => store === trades || store === images)) {
       const change = await readChange(name, id);
       if (change && !change.data) changes.push(change);
     }
@@ -329,12 +333,13 @@ async function send(device, problems) {
   }
 
   for (const name of EVERYTHING) { // journals first, so that nothing arrives before its day
+    const role = roleOf(name);
     let batch = [];
     let length = 0;
     for (const [, id] of keys.filter(([store]) => store === name)) {
       const { bytes, ...change } = await readChange(name, id) ?? {};
       if (!change.id) continue;
-      if (name === 'images' && change.data && !change.isThere) {
+      if (role === 'images' && change.data && !change.isThere) {
         if (!bytes) continue;
         try {
           await sendImage(id, bytes, change.data.type);
@@ -347,15 +352,15 @@ async function send(device, problems) {
       batch.push(change);
       length += JSON.stringify(change.data).length;
       // Journals go together as far as they can: two may have traded days.
-      if (length > MOST_TEXT || (name !== 'journals' && batch.length >= (name === 'images' ? 5 : MOST_ROWS))) {
+      if (length > MOST_TEXT || (role !== 'journals' && batch.length >= (role === 'images' ? 5 : MOST_ROWS))) {
         await deliver(batch);
         batch = [];
         length = 0;
       }
     }
     await deliver(batch);
-    if (behind && name === 'journals') return true; // trades and images may be about to change days
-    if (name === 'journals') await sendDeletions();
+    if (behind && role === 'journals') return true; // trades and images may be about to change days
+    if (role === 'journals') await sendDeletions(bookOf(name));
     tell({ state: 'working', left: await countLeft() });
   }
   return behind;
@@ -364,9 +369,10 @@ async function send(device, problems) {
 // ---------- Images ----------
 
 async function fetchImages(problems) {
-  const ids = await read(['waiting'], (store) => ask(store('waiting').getAllKeys()));
+  const all = await read(['waiting'], (store) => ask(store('waiting').getAll()));
   const worker = async () => {
-    for (let id = ids.shift(); id; id = ids.shift()) {
+    for (let next = all.shift(); next; next = all.shift()) {
+      const { id, store: name = 'images' } = next; // none was noted before there were backtests
       let bytes;
       try {
         bytes = await fetchImage(id);
@@ -375,12 +381,12 @@ async function fetchImages(problems) {
         problems.push(error);
         continue;
       }
-      await writeQuietly(['images', 'waiting'], async (store, changed) => {
-        const image = await ask(store('images').get(id));
+      await writeQuietly([name, 'waiting'], async (store, changed) => {
+        const image = await ask(store(name).get(id));
         await ask(store('waiting').delete(id));
         if (!image) return; // removed meanwhile
-        await ask(store('images').put({ ...image, bytes }));
-        changed({ store: 'images', id, journalId: image.journalId });
+        await ask(store(name).put({ ...image, bytes }));
+        changed({ store: name, id, journalId: image.journalId });
       });
       tell({ state: 'working', left: await countLeft() });
     }
@@ -396,7 +402,7 @@ async function round() {
   for (let i = 0; ; i += 1) {
     const { cursor } = await whoAndWhere();
     const rows = await pull(cursor);
-    if (rows.some((row) => !row.data && row.device !== device && ['journals', 'trades'].includes(row.store))) {
+    if (rows.some((row) => !row.data && row.device !== device && ['journals', 'trades'].includes(roleOf(row.store)))) {
       await new Promise((resolve) => { setTimeout(resolve, SETTLE); });
       rows.push(...await pull(rows.at(-1).rev));
     }

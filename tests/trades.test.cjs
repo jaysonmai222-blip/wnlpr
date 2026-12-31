@@ -38,13 +38,13 @@ async function visit(page) {
   await page.goto(`${address}/harness`);
   await page.evaluate(async () => {
     const ui = await import('/js/ui.js');
-    const parts = await Promise.all(['trades', 'gallery', 'tags', 'listfield'].map((name) => import(`/js/sections/journal/${name}.js`)));
+    const parts = await Promise.all(['trades', 'gallery', 'tags', 'listfield', 'books'].map((name) => import(`/js/sections/journal/${name}.js`)));
     Object.assign(window, { store: await import('/js/data/store.js'), calls: [], ui }, ...parts);
     await Promise.all([ui.useStyles('trades'), document.fonts.ready]);
     window.day = async () => (await store.journals.byDate('2026-12-10')) ?? store.journals.create({ date: '2026-12-10' });
     window.mount = async (make, options = {}) => {
       const { id } = await day();
-      window.part = window[make]({ journalId: id, onCount: (n) => calls.push(n), onchange: (list) => calls.push(list), ...options });
+      window.part = window[make]({ book: JOURNAL, journalId: id, onCount: (n) => calls.push(n), onchange: (list) => calls.push(list), ...options });
       document.getElementById('main').replaceChildren(part.node);
     };
     window.recorded = async () => store.trades.list((await day()).id);

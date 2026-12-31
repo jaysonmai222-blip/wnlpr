@@ -1,6 +1,6 @@
 // The screenshots of a day or of one trade, grouped by what they show.
 
-import { IMAGE_KINDS, images, subscribe } from '../../data/store.js';
+import { IMAGE_KINDS } from '../../data/store.js';
 import { button, confirm, el, field, input, notify, openDialog, select, useStyles } from '../../ui.js';
 import { createAutosave } from './autosave.js';
 
@@ -15,7 +15,7 @@ const inOrder = (a, b) => PLACE.get(a.kind) - PLACE.get(b.kind) || a.order - b.o
 const hasFiles = (event) => [...(event.dataTransfer?.types ?? [])].includes('Files');
 
 /** Also gives idle(), which resolves when nothing is being added any more. */
-export function createGallery({ journalId, tradeId = null, title = 'Screenshots' }) {
+export function createGallery({ book: { images, subscribe }, journalId, tradeId = null, title = 'Screenshots' }) {
   let items = [];
   let gone = false;
   let preview = null;

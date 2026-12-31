@@ -4,7 +4,7 @@
 // The current screen is kept on <html data-screen>. Whatever breaks on the way, the visitor
 // still arrives; only without a dashboard to arrive at do they stay.
 
-import { TITLES, createRouter, same } from './router.js';
+import { TITLES, WITHIN, createRouter, same } from './router.js';
 import { zoomInto } from './zoom.js';
 
 const ARRIVAL = 2600; // the entrance has settled by now, so heavy work cannot make it stutter
@@ -320,7 +320,7 @@ export function createScreens({ scene, landing }) {
       router.correct(here);
       return here;
     }
-    const card = board.card?.(here.section);
+    const card = board.card?.(WITHIN[here.section] ?? here.section);
     reveal(true);
     await shell?.leave(FADE);
     return stayHome(card);

@@ -1,4 +1,5 @@
-// Addresses: #journal, #journal/2026-12-10, #calendar/2026-12, #expenses, #refinement.
+// Addresses: #journal, #journal/2026-12-10, #calendar/2026-12, #expenses, #refinement,
+// #backtest/<id>.
 // Nothing after the page's own address, or nothing known, is the dashboard.
 
 export const TITLES = {
@@ -6,7 +7,11 @@ export const TITLES = {
   calendar: 'Calendar',
   expenses: 'Expenses',
   refinement: 'Refinement',
+  backtest: 'Backtesting',
 };
+
+/** Pages that have no card and no place in the header, and the section they are reached from. */
+export const WITHIN = { backtest: 'journal' };
 
 const HOME = { section: 'dashboard', detail: '' };
 

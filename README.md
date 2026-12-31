@@ -20,7 +20,7 @@ Then open http://localhost:8000. It has to be served; opening `index.html` strai
 node tests/platform.test.cjs
 ```
 
-That walks through everything. `entrance`, `navigation`, `data`, `journal`, `trades`, `calendar`, `expenses` and `gate` test the parts. `accounts` needs a Supabase of its own on this computer, which `tests/supabase.sh` starts in Docker.
+That walks through everything. `entrance`, `navigation`, `data`, `journal`, `backtest`, `trades`, `calendar`, `expenses` and `gate` test the parts. `accounts` needs a Supabase of its own on this computer, which `tests/supabase.sh` starts in Docker.
 
 This needs [Playwright](https://playwright.dev) and its Chromium installed; the site itself does not. Add words to run only the tests whose names contain them all, as in `node tests/entrance.test.cjs keyboard`.
 

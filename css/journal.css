@@ -82,12 +82,12 @@
 .journal-card[data-status="unrecorded"]::after { height: 1px; opacity: .35; }
 
 .journal-card-date, .journal-card-result { display: grid; min-width: 0; }
-.journal-card-weekday, .journal-card-month, .journal-card-trades, .journal-card-note { color: var(--ink-soft); }
+.journal-card-weekday, .journal-card-month, .journal-card-nth, .journal-card-trades, .journal-card-note { color: var(--ink-soft); }
 .journal-card-day { margin: .06em 0 .1em -.04em; font-size: clamp(2.5rem, 27cqi, 4.25rem); line-height: 1; }
 .journal-card-status { color: var(--tone); font-size: .9em; letter-spacing: .17em; text-transform: uppercase; }
 .journal-card-pnl { margin: .1em 0 .2em; font-size: clamp(1rem, 9.4cqi, 1.375rem); line-height: 1.3; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.journal-card-trades, .journal-card-note { font-size: .93em; }
-.journal-card-note:empty { display: none; }
+.journal-card-trades, .journal-card-note, .journal-card-nth { font-size: .93em; }
+:is(.journal-card-note, .journal-card-nth):empty { display: none; }
 
 /* An empty sheet: the same card, not yet inked. */
 .journal-add { align-items: center; justify-content: center; gap: clamp(14px, 11cqi, 26px); border-style: dashed; border-color: rgb(22 19 15 / .38); background: none; text-align: center; }
@@ -107,6 +107,39 @@
 
 .journal-taken:empty { margin-top: -1.1rem; } /* takes no room, but is there to be heard */
 .journal-create { display: grid; gap: 1.1rem; }
+
+/* The way to the backtests and back, in the corner of the screen. The wall ends above it. */
+.journal-library { padding-bottom: 44px; }
+.journal-beside {
+  position: fixed;
+  z-index: 10;
+  right: max(24px, env(safe-area-inset-right));
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  display: inline-flex;
+  align-items: center;
+  gap: .8em;
+  min-height: 44px;
+  padding: 0 1.1rem;
+  border: 1px solid var(--line);
+  background: var(--sheet);
+  color: var(--ink);
+  font-size: .9375rem;
+  letter-spacing: .05em;
+  text-decoration: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color .6s ease-out;
+}
+.journal-beside .journal-arrow { transform: none; }
+.journal-beside.is-back { flex-direction: row-reverse; }
+.journal-beside.is-back .journal-arrow { transform: scaleX(-1); }
+.journal-beside:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; }
+@media (hover: hover) {
+  .journal-beside:hover { border-color: rgb(22 19 15 / .8); }
+  .journal-beside:hover .journal-arrow { transform: translateX(4px); }
+  .journal-beside.is-back:hover .journal-arrow { transform: translateX(-4px) scaleX(-1); }
+}
+@media (max-width: 599px) { .journal-beside { right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); } }
 
 /* ---------- One day ---------- */
 
@@ -223,7 +256,7 @@
   @keyframes journal-in { from { opacity: 0; } }
 }
 @media (prefers-reduced-motion: reduce) {
-  .journal-card, .journal-cell::before, .journal-plus, .journal-arrow, .journal-save { transition: none; }
+  .journal-card, .journal-cell::before, .journal-plus, .journal-arrow, .journal-beside, .journal-save { transition: none; }
   .journal-card:hover { transform: none; }
 }
 @media (forced-colors: active) {

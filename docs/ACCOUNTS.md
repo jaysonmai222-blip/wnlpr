@@ -8,6 +8,8 @@ Contracts between the parts that sign people in. How the records themselves are 
 - `js/account/gate.js`: `startGate()` listens once, on the document, and opens the popup when a visitor touches something in a section that would change anything. What is only looking around is marked `data-browse`; a dialog that a section lays over the page needs `data-gated` on its body.
 - `js/account/session.js`: signing up, in and out. `js/account/sync.js`: keeps the browser and the account the same. `js/account/server.js`: every request.
 
+A project made before there were backtests needs `supabase/backtests.sql` once, before the site that writes them goes live.
+
 What really protects the records is in `supabase/schema.sql`: each account can reach only its own rows and images. The gate is a courtesy; the store also refuses to write for a visitor (`DataError` code `signed-out`).
 
 Turning **Confirm email** off in Supabase is what lets a new account go straight in. With it on, a link is mailed first, and opening it goes in the same way. The built-in mail service of Supabase only reaches members of the Supabase team; for anyone else to reset a password, the project needs its own SMTP service.
