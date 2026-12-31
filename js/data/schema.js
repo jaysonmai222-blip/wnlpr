@@ -187,6 +187,9 @@ export const JOURNAL = {
   ...all(['hypothetical', 'missed', 'violations'], long),
 };
 
+// The day tested may be left out: what was found is what matters.
+export const BACKTEST = { ...JOURNAL, date: field(null, (value, name) => (value === null ? null : day.clean(value, name))) };
+
 export const TRADE = {
   order: place,
   instrument: short,

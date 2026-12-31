@@ -455,7 +455,7 @@ const tests = {
       const { journals: days, trades: deals, images: charts } = backtestBook;
       const ids = [];
       for (const text of ['first try', 'second try']) {
-        const { id } = await days.create({ date: '2026-04-01' });
+        const { id } = await days.create(ids.length ? {} : { date: '2026-04-01' });
         const trade = await deals.create(id, { pnlCents: -500 });
         const image = await charts.add({ journalId: id, kind: 'page', file: await picture() });
         await charts.add({ journalId: id, tradeId: trade.id, kind: 'entry', file: await picture('blue') });

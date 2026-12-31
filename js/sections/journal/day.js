@@ -8,6 +8,7 @@ import { isVisitor } from '../../data/whose.js';
 import { ARROW, drawing } from '../../marks.js';
 import { button, confirm, el, field, input, notify, textarea } from '../../ui.js';
 import { createAutosave } from './autosave.js';
+import { openExport } from './export.js';
 import { createListField } from './listfield.js';
 import { createPage } from './page.js';
 import { createTagPicker } from './tags.js';
@@ -27,8 +28,9 @@ function backLink(back, label) {
     drawing('journal-arrow', 'path', { d: ARROW }, '0 0 48 14'), label);
 }
 
-// The day as it stands on the cards, only larger. Said in one piece to a screen reader.
-function dateHeading() {
+// The day as it stands on the cards, only larger. Said in one piece to a screen reader. number: of a
+// backtest, which stands in the place of the day.
+function dateHeading(number = null) {
   const [spoken, day, weekday, month] = ['spoken', 'day', 'weekday', 'month']
     .map((name) => el('span', { class: `journal-date-${name}` }));
   const drawn = el('span', { class: 'journal-date', 'aria-hidden': 'true' }, day,
@@ -36,6 +38,13 @@ function dateHeading() {
   return {
     node: el('h1', { class: 'journal-day-title', tabIndex: -1 }, spoken, drawn),
     set(date) {
+      if (number !== null) {
+        spoken.textContent = `Backtest ${number}`;
+        day.textContent = number;
+        weekday.textContent = 'Backtest';
+        month.textContent = date ? formatDate(date) : '';
+        return;
+      }
       const parts = dateParts(date);
       spoken.textContent = formatDate(date, 'long');
       day.textContent = parts.day;
@@ -72,12 +81,12 @@ export function createOffer({ book: { journals, words }, date, back, onCreated }
 }
 
 /**
- * blocks: what is on the page, see page.js.
+ * number: a backtest's; null in the Journal. blocks: what is on the page, see page.js.
  * onMove(journal) after the journal was given another day, onRemoved() after it was deleted here,
  * onLost() if it was deleted somewhere else.
  */
-export function createDay({ book, journal: first, blocks, back, onMove, onRemoved, onLost }) {
-  const { journals, trades, images, subscribe, words } = book;
+export function createDay({ book, journal: first, number = null, blocks, back, onMove, onRemoved, onLost }) {
+  const { journals, trades, images, subscribe, words, oneADay } = book;
   const { id } = first;
   let journal = first; // as last read from the store
   let gone = false;
@@ -188,7 +197,7 @@ export function createDay({ book, journal: first, blocks, back, onMove, onRemove
   // ---------- The date ----------
 
   // Not part of the autosave: a day that is taken must not hold up everything else.
-  const day = field(words.date, input({ type: 'date', value: first.date, required: true }));
+  const day = field(words.date, input({ type: 'date', value: first.date ?? '', required: oneADay }));
   let typing = false; // a year typed digit by digit passes through 0002 and 0202
   day.control.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') move();
@@ -199,11 +208,11 @@ export function createDay({ book, journal: first, blocks, back, onMove, onRemove
   day.control.addEventListener('blur', () => { typing = false; move(); });
 
   async function move() {
-    const date = day.control.value;
+    const date = day.control.value || (oneADay ? '' : null);
     if (date === journal.date || gone) return;
-    if (!isPlausible(date)) {
-      day.control.value = journal.date;
-      day.setError(`Choose a day. This journal stays on ${formatDate(journal.date)}.`);
+    if (date !== null && !isPlausible(date)) {
+      day.control.value = journal.date ?? '';
+      day.setError(oneADay ? `Choose a day. This journal stays on ${formatDate(journal.date)}.` : 'That is not a day.');
       return;
     }
     day.setError(null);
@@ -213,7 +222,7 @@ export function createDay({ book, journal: first, blocks, back, onMove, onRemove
       moved(next);
     } catch (error) {
       if (gone) return;
-      day.control.value = journal.date;
+      day.control.value = journal.date ?? '';
       day.setError(error.code === 'duplicate'
         ? `${formatDate(date)} already has a journal. This one stays on ${formatDate(journal.date)}.`
         : error.message);
@@ -225,17 +234,17 @@ export function createDay({ book, journal: first, blocks, back, onMove, onRemove
     journal = next;
     if (next.date === before) return;
     heading.set(next.date);
-    if (!typing) day.control.value = next.date;
+    if (!typing) day.control.value = next.date ?? '';
     onMove(next);
   }
 
   // ---------- The result ----------
 
-  const heading = dateHeading();
+  const heading = dateHeading(number);
   const status = el('span', { class: 'journal-result-status' });
   const figure = el('span', { class: 'journal-result-pnl' });
-  const number = el('span', { class: 'journal-result-trades' });
-  const result = el('p', { class: 'journal-result' }, status, figure, number);
+  const tally = el('span', { class: 'journal-result-trades' });
+  const result = el('p', { class: 'journal-result' }, status, figure, tally);
 
   const byHand = bound(words.pnl, input({ placeholder: 'Not recorded' }), 'pnlCents', {
     parse: parseMoney, show: editMoney, hint: 'Leave empty if unrecorded. $0 means a recorded break-even day.',
@@ -254,7 +263,7 @@ export function createDay({ book, journal: first, blocks, back, onMove, onRemove
     status.textContent = STATUS[now.status];
     figure.textContent = money || 'Not recorded';
     figure.classList.toggle('is-missing', !money);
-    number.textContent = [count(now.tradeCount, 'trade'), withoutPnl(now)].filter(Boolean).join(', ');
+    tally.textContent = [count(now.tradeCount, 'trade'), withoutPnl(now)].filter(Boolean).join(', ');
 
     const summed = now.source === 'trades';
     added.hidden = !summed;
@@ -343,7 +352,7 @@ export function createDay({ book, journal: first, blocks, back, onMove, onRemove
         .filter(Boolean);
       const sure = await confirm({
         title: words.removeTitle,
-        text: `${formatDate(journal.date, 'long')}${parts.length ? `, with its ${parts.join(' and ')},` : ''} will be deleted. This cannot be undone.`,
+        text: `${oneADay ? formatDate(journal.date, 'long') : `Backtest ${number}`}${parts.length ? `, with its ${parts.join(' and ')},` : ''} will be deleted. This cannot be undone.`,
         action: words.removeAction,
       });
       if (!sure || gone) return;
@@ -383,7 +392,7 @@ export function createDay({ book, journal: first, blocks, back, onMove, onRemove
       el('div', { class: 'journal-overview-trades' },
         el('p', { class: 'ui-hint' }, words.addUp), deals.node)),
     more,
-    el('div', { class: 'journal-end' }, button(words.remove, remove, { kind: 'danger' })),
+    el('div', { class: 'journal-end' }, !oneADay && button('Export this backtest', async () => { await flush(); openExport({ book, only: id }); }), button(words.remove, remove, { kind: 'danger' })),
     saveState);
 
   heading.set(first.date);

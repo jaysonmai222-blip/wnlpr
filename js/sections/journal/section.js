@@ -44,6 +44,12 @@ export function createBookSection(book, { body, go, detail }) {
     if (focus) view.focus?.();
   }
 
+  // The first is 1. The list is newest first.
+  async function numberOf({ id }) {
+    const list = await book.journals.list();
+    return list.length - list.findIndex((other) => other.id === id);
+  }
+
   async function showDay(key, focus) {
     const mine = ++turn;
     let view;
@@ -51,6 +57,7 @@ export function createBookSection(book, { body, go, detail }) {
     try {
       const journal = await book.find(key);
       const blocks = journal && pageOf(journal, journal.page ? [] : await images.list({ journalId: journal.id, tradeId: null, coming: true }));
+      const number = book.oneADay || !journal ? null : await numberOf(journal);
       if (mine !== turn) return;
       if (!journal && !book.oneADay) { // deleted meanwhile, or an address from somewhere else
         notify('That backtest no longer exists.');
@@ -58,7 +65,7 @@ export function createBookSection(book, { body, go, detail }) {
         return;
       }
       view = journal
-        ? createDay({ book, journal, blocks, back, onMove: (next) => follow(keyOf(next)), onRemoved: () => follow(), onLost: () => showDay(key, false) })
+        ? createDay({ book, journal, number, blocks, back, onMove: (next) => follow(keyOf(next)), onRemoved: () => follow(), onLost: () => showDay(key, false) })
         : createOffer({ book, date: key, back, onCreated: () => showDay(key, true) });
     } catch (error) {
       if (mine !== turn) return;

@@ -38,6 +38,7 @@ async function open(hash = '#backtest', { size = [1440, 900], days = [], ...opti
   const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, ...options });
   contexts.push(context);
   const page = await context.newPage();
+  page.setDefaultTimeout(8000);
   page.errors = [];
   page.on('pageerror', (error) => page.errors.push(String(error)));
   page.on('console', (message) => message.type() === 'error' && page.errors.push(message.text()));
@@ -123,7 +124,7 @@ const tests = {
     assert.deepEqual(await texts(page, '.shell-nav a'), ['Journal', 'Calendar', 'Expenses', 'Refinement']);
     await there.click();
     await page.getByRole('heading', { level: 1, name: 'Backtesting' }).waitFor();
-    await page.getByText('Nothing is tested yet').waitFor();
+    await page.getByText('Nothing is written yet').waitFor();
     assert.equal(await page.evaluate(() => location.hash), '#backtest');
     await page.waitForFunction(() => document.title === 'Backtesting · AEVUM');
     await page.locator('.journal-beside').click();
@@ -138,13 +139,11 @@ const tests = {
     const page = await open('#backtest', { days: [REAL] });
     const before = await journalNow(page);
     await card(page, 'ADD NEW BACKTEST').click();
-    const dialog = page.getByRole('dialog', { name: 'New backtest' });
-    assert.equal(await dialog.getByLabel('Day tested').inputValue(), '');
-    await dialog.getByRole('button', { name: 'Create backtest' }).click();
-    await dialog.getByText('Choose a day.').waitFor();
-    await dialog.getByLabel('Day tested').fill('2026-12-10'); // the day that the Journal has
-    await dialog.getByRole('button', { name: 'Create backtest' }).click();
-    await dayShown(page, 'Thursday, December 10, 2026');
+    await dayShown(page, 'Backtest 1'); // nothing is asked first
+    await page.getByText('More, if you want it').click();
+    await page.getByLabel(/Day tested/).fill('2026-12-10'); // the day that the Journal has
+    await page.keyboard.press('Enter');
+    await page.getByText('Dec 10, 2026').waitFor();
     await writable(page);
     const page_ = page.getByRole('textbox', { name: 'Backtest page' });
     await page_.fill('Swept the low');
@@ -156,7 +155,9 @@ const tests = {
     await page.locator('.journal-result[data-status="loss"]').waitFor();
     await page.getByRole('button', { name: 'All backtests' }).click();
     await wall(page);
-    await card(page, /December 10, 2026, Loss, −\$120\.00, 1 trade/).waitFor();
+    await card(page, /Backtest 1, Loss, −\$120\.00, 1 trade/).waitFor();
+    assert.equal(await page.locator('.journal-card-words').textContent(), 'Swept the low');
+    await page.waitForFunction(() => document.querySelector('.journal-card-image')?.naturalWidth === 300);
     await page.getByText('−$120.00 backtested').waitFor();
 
     const kept = await inStore(page, async ({ backtestBook: { journals, trades, images } }) => {
@@ -171,19 +172,22 @@ const tests = {
     assert.deepEqual(page.errors, []);
   },
 
-  async 'the same day tested twice, each reopened at its own address, moved and deleted'() {
-    const page = await open('#backtest', { days: [REAL, { date: '2025-03-04', pnlCents: 5000 }, { date: '2025-03-04', pnlCents: -1000 }, { date: '2025-03-05' }] });
+  async 'the day is optional: numbered in the order made, reopened, given a day and rid of it, deleted'() {
+    const page = await open('#backtest', { days: [REAL, { date: '2025-03-04', pnlCents: 5000 }, { date: '2025-03-04', pnlCents: -1000 }, {}] });
     const before = await journalNow(page);
-    assert.deepEqual(await texts(page, '.journal-card-nth'), ['', 'Test 2', 'Test 1']);
-    await card(page, /Test 1, Win/).click();
-    await dayShown(page, 'Tuesday, March 4, 2025');
+    assert.deepEqual(await texts(page, '.journal-card-weekday'), ['Backtest 3', 'Backtest 2', 'Backtest 1']);
+    await card(page, /Backtest 1, Win/).click();
+    await dayShown(page, 'Backtest 1');
     const hash = await page.evaluate(() => location.hash);
     await page.reload();
-    await dayShown(page, 'Tuesday, March 4, 2025');
+    await dayShown(page, 'Backtest 1');
+    const dayNow = () => inStore(page, async ({ backtestBook }) => (await backtestBook.journals.list()).at(-1).date);
     await page.getByText('More, if you want it').click();
-    await page.getByLabel('Day tested').fill('2025-03-05'); // which has one already
-    await page.keyboard.press('Enter');
-    await dayShown(page, 'Wednesday, March 5, 2025');
+    for (const [typed, kept] of [['', null], ['2025-03-05', '2025-03-05']]) {
+      await page.getByLabel(/Day tested/).fill(typed);
+      await page.keyboard.press('Enter');
+      await becomes(dayNow, kept);
+    }
     assert.equal(await page.evaluate(() => location.hash), hash);
     await page.getByRole('button', { name: 'Delete this backtest' }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Delete backtest' }).click();
@@ -191,6 +195,59 @@ const tests = {
     assert.equal(await page.evaluate(() => location.hash), '#backtest');
     await page.waitForFunction(() => document.querySelectorAll('.journal-card[data-id]').length === 2);
     assert.equal(await journalNow(page), before);
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'exported as a PDF and as text with the images, all of them or one'() {
+    const page = await open('#backtest', { days: [REAL, { page: [{ text: 'Old test (with \\ and é)' }] }, {}] });
+    await page.evaluate(async () => {
+      const { backtestBook: { journals, trades, images } } = await import('/js/data/store.js');
+      const [{ id }] = await journals.list();
+      const canvas = Object.assign(document.createElement('canvas'), { width: 1200, height: 600 });
+      const brush = canvas.getContext('2d');
+      brush.fillStyle = '#2a6';
+      brush.fillRect(100, 100, 900, 300);
+      const file = await new Promise((resolve) => { canvas.toBlob(resolve); });
+      const image = await images.add({ journalId: id, kind: 'page', file });
+      const trade = await trades.create(id, { instrument: 'NQ', pnlCents: -12000, r: '-1' });
+      await images.add({ journalId: id, tradeId: trade.id, kind: 'entry', caption: 'The entry', file });
+      await journals.update(id, { page: [{ text: 'Swept the low → reversed. 日本' }, { image: image.id }, { text: 'It played out by noon → target.' }] });
+    });
+    const { execFileSync } = require('node:child_process');
+    const folder = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'aevum-'));
+    const get = async (label) => {
+      const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('dialog').getByRole('button', { name: label, exact: true }).click()]);
+      const to = path.join(folder, file.suggestedFilename());
+      await file.saveAs(to);
+      await page.getByRole('dialog').getByText(`Saved ${file.suggestedFilename()}`).waitFor();
+      return to;
+    };
+    await page.getByRole('button', { name: 'Export', exact: true }).click();
+    const pdf = await get('PDF');
+    const bytes = fs.readFileSync(pdf).toString('latin1');
+    // Every entry of the table of contents points at its object.
+    const table = bytes.slice(Number(/startxref\n(\d+)/.exec(bytes)[1]));
+    const places = [...table.matchAll(/^(\d{10}) 00000 n/gm)].map(([, at]) => Number(at));
+    places.forEach((at, i) => assert.ok(bytes.startsWith(`${i + 1} 0 obj`, at), `object ${i + 1}`));
+    assert.equal(bytes.match(/\/Subtype \/Image/g).length, 3); // two charts, and the line with letters of its own
+    for (const words of ['(Backtest 1)', '(Old test \\(with \\\\ and \\351\\))', '(Backtest 2)', '(It played out by noon -> target.)', '(P&L: -$120.00)', '(The entry)']) {
+      assert.ok(bytes.includes(words), words);
+    }
+    const zip = await get('Text and images');
+    execFileSync('python3', ['-I', '-m', 'zipfile', '-t', zip]);
+    execFileSync('python3', ['-I', '-m', 'zipfile', '-e', zip, folder]);
+    assert.deepEqual(fs.readdirSync(folder).filter((name) => !/^aevum/.test(name)).sort(), ['backtest-2-image-1.png', 'backtest-2-image-2.png', 'backtests.txt']);
+    const text = fs.readFileSync(path.join(folder, 'backtests.txt'), 'utf8');
+    assert.match(text, /BACKTEST 1[\s\S]*Old test[\s\S]*BACKTEST 2[\s\S]*Swept the low → reversed\. 日本\n\[Image: backtest-2-image-1\.png\]\nIt played out by noon → target\.[\s\S]*Trade 1\nP&L: −\$120\.00\nInstrument: NQ[\s\S]*\[Image: backtest-2-image-2\.png, The entry\]/);
+    assert.ok(!text.includes('The real day'));
+    await page.keyboard.press('Escape');
+    await card(page, /Backtest 1/).click();
+    await dayShown(page, 'Backtest 1');
+    await page.getByRole('button', { name: 'Export this backtest' }).click();
+    const one = fs.readFileSync(await get('PDF')).toString('latin1');
+    assert.ok(one.includes('(Backtest 1)') && !one.includes('(Backtest 2)'));
+    if (process.env.KEEP) fs.cpSync(folder, process.env.KEEP, { recursive: true });
+    fs.rmSync(folder, { recursive: true });
     assert.deepEqual(page.errors, []);
   },
 

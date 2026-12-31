@@ -20,7 +20,9 @@ One open sheet to write on through the day, with images pasted among the lines (
 
 ## Backtesting
 
-`#backtest`, reached from the corner of the Journal, is the Journal's pages on other records. `js/sections/journal/books.js` describes both books (`JOURNAL`, `BACKTEST`: records, words, what stands in the address), and every page in `js/sections/journal/` is given one as `book`. The same day may be tested many times, so a backtest's address holds its id, not its date.
+`#backtest`, reached from the corner of the Journal, is the Journal's pages on other records. `js/sections/journal/books.js` describes both books (`JOURNAL`, `BACKTEST`: records, words, what stands in the address), and every page in `js/sections/journal/` is given one as `book`. A backtest needs no day: `date` may be null. It goes by a number, counted in the order they were made and never stored, and its address holds its id. Its card shows the first image and the first words of its page.
+
+`export.js` makes files of them in the browser: a PDF with the images in place (`js/files/pdf.js`), or a zip of one text file and the images (`js/files/zip.js`), since not every AI looks at the pictures inside a PDF.
 
 Backtests are in stores of their own (`backtests`, `backtestTrades`, `backtestImages`; the list is `BOOKS` in `js/data/schema.js`), with the same fields as below. `store.js` offers them as `backtestBook.journals`, `.trades`, `.images` and `.subscribe`. The plain `journals`, `trades` and `images` are the Journal alone, so the Calendar and every total can never see a backtest. Only the list of tag names is shared.
 
