@@ -73,3 +73,63 @@ export function suggestR({ direction, entry, stop, exit }) {
   if ((direction === 'long' && risk > from) || (direction === 'short' && risk < from)) return null;
   return Math.round(((out - from) / (from - risk)) * 100) / 100 || 0;
 }
+
+/**
+ * What a trade really returned for each 1R risked: { r }, or { why } it cannot be told.
+ * A break-even is 0R, whatever price did later or was written down as possible. The R written in the
+ * Journal comes before the one its prices give; one that calls a loss a gain, or the reverse, is not believed.
+ */
+export function realizedR(trade) {
+  const { pnlCents } = trade;
+  if (pnlCents == null) return { why: 'unfinished' };
+  const written = String(trade.r ?? '').trim() === '' ? null : Number(trade.r);
+  const known = [written, suggestR(pnlCents === 0 ? { ...trade, exit: trade.entry } : trade)].filter(Number.isFinite);
+  if (!known.length) return { why: 'riskless' };
+  if (pnlCents === 0) return { r: 0 };
+  const r = known.find((one) => one === 0 || one > 0 === pnlCents > 0);
+  return r === undefined ? { why: 'contradictory' } : { r };
+}
+
+const mean = (list) => (list.length ? list.reduce((sum, r) => sum + r, 0) / list.length : null);
+
+/**
+ * The course of the realized results from `from` on, both of days whose trades add up and of days with
+ * one figure. days: journals.list({ trades: true }). startCents: the balance before the first of them all, or null.
+ * points hold one entry for each day with a result; totalCents counts from the beginning of the period.
+ */
+export function performance(days, { from = null, startCents = null } = {}) {
+  const points = [];
+  const ratios = [];
+  const leftOut = { unfinished: 0, riskless: 0, contradictory: 0 };
+  let before = 0;
+  let sum = 0;
+  for (const { date, result, trades } of [...days].sort((a, b) => (a.date < b.date ? -1 : 1))) {
+    const { pnlCents } = result;
+    if (from && date < from) {
+      before += pnlCents ?? 0;
+      continue;
+    }
+    if (pnlCents != null) points.push({ date, pnlCents, totalCents: sum += pnlCents });
+    for (const trade of trades) {
+      const { r, why } = realizedR(trade);
+      if (why) leftOut[why] += 1;
+      else ratios.push(r);
+    }
+  }
+  const netCents = points.length ? sum : null;
+  const openingCents = startCents == null ? null : startCents + before;
+  const [averageWin, averageLoss] = [mean(ratios.filter((r) => r > 0)), mean(ratios.filter((r) => r < 0))];
+  return {
+    points,
+    netCents,
+    openingCents,
+    equityCents: openingCents == null ? null : openingCents + sum,
+    growth: openingCents > 0 && netCents != null ? netCents / openingCents : null, // 0.1 is 10%
+    averageR: mean(ratios),
+    averageWin,
+    averageLoss,
+    rewardToRisk: averageWin != null && averageLoss != null ? averageWin / -averageLoss : null,
+    measured: ratios.length,
+    leftOut,
+  };
+}

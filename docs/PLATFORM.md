@@ -26,12 +26,17 @@ One open sheet to write on through the day, with images pasted among the lines (
 
 Backtests are in stores of their own (`backtests`, `backtestTrades`, `backtestImages`; the list is `BOOKS` in `js/data/schema.js`), with the same fields as below. `store.js` offers them as `backtestBook.journals`, `.trades`, `.images` and `.subscribe`. The plain `journals`, `trades` and `images` are the Journal alone, so the Calendar and every total can never see a backtest. Only the list of tag names is shared.
 
+## Trading performance (`js/sections/expenses/`)
+
+A part of the Expenses page: the equity curve (`curve.js`) and the R figures (`performance.js`), all from `performance()` in `results.js`, for one chosen period. It keeps only the starting balance, in `settings`. Deposits and withdrawals of a trading account are not recorded anywhere, so equity is the starting balance and the realized P&L alone; the payments on the page are never mixed in.
+
 ## Data (`js/data/`)
 
 The Journal is the only source of trading results. Records are kept in an account and, for the pages to read and write, in IndexedDB in the browser ([ACCOUNTS.md](ACCOUNTS.md) says how the two are kept the same). All of it goes through `js/data/store.js`; no section touches IndexedDB. All calls are async and validate what they are given, rejecting with `DataError` (`.code`, `.field`, a readable `.message`).
 
 ```
 journals.list()                    -> all, newest date first, as summaries (below)
+journals.list({ trades: true })    -> the same, each with its `trades`, all read at one moment
 journals.get(id), journals.byDate(date)   -> journal or null
 journals.create({ date })          -> journal; rejects with code 'duplicate' and .id if the date is taken
 journals.update(id, patch)         -> merges into what is stored now; patch.premarket etc. merge by key
@@ -41,6 +46,7 @@ images.list({ journalId, tradeId? })      -> tradeId null means the journal's ow
 images.add({ journalId, tradeId, kind, file }), images.update(id, { kind, caption }), images.reorder(ids), images.remove(id)
 tags.list(), tags.add(name), tags.remove(name)
 transactions.list(), .create(fields), .update(id, patch), .remove(id)     // create takes an optional id: the same id twice is one record
+settings.get() -> { startingBalanceCents | null }, settings.update(patch)
 subscribe(listener) -> unsubscribe  // after any change, in this tab or another: { store, id, journalId? }
 ```
 
@@ -59,6 +65,8 @@ Rules, in `js/data/results.js` as pure functions, the only place they are worked
 - A summary from `journals.list()` is the journal with `result: dayResult(...)` added.
 - `summarise(summaries, from?, to?)` -> `{ pnlCents (null if nothing is recorded), tradeCount, wins, losses, breakeven, winRate (of trades, 0 to 1, null without any won or lost), winningDays, losingDays, neutralDays, unrecordedDays }`.
 - `totals(transactions)` -> `{ spentCents, earnedCents, netCents }`.
-- Hypothetical, missed and violation notes never affect a figure. Journal results never enter the expenses.
+- Hypothetical, missed and violation notes never affect a figure. Journal results never enter the totals of the expenses.
+- `realizedR(trade)` -> `{ r }` or `{ why: 'unfinished' | 'riskless' | 'contradictory' }`. No P&L is unfinished. A break-even is 0R if its risk is known. Otherwise the R written down, or else the one its prices give, as long as its sign agrees with the P&L.
+- `performance(days, { from, startCents })` -> the curve and figures of a period. A day counts once, with its `dayResult`, so days with a single typed P&L are in the curve; R comes from trades alone. `rewardToRisk` is the average R of the wins over that of the losses.
 
 `js/data/money.js`: `parseMoney(text)` -> integer cents, null when empty, throws `DataError` otherwise, never through floating point; `formatMoney(cents, { sign })`; `editMoney(cents)` for an input. `js/data/dates.js`: `today()`, `isDate(text)`, `addMonths('YYYY-MM', n)`, `monthGrid('YYYY-MM')` -> weeks of 7 `{ date, inMonth }` from Sunday, `formatDate(date, style)`. Dates are local calendar days as text and never pass through UTC.

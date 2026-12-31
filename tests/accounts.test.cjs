@@ -493,6 +493,26 @@ const tests = {
     assert.deepEqual([left.backtests.length, left.backtestTrades.length, left.backtestImages.length, left.journals.length], [0, 0, 0, 1]);
   },
 
+  async 'the starting balance goes to the other device, the newer one counts, and no other account sees it'() {
+    const { a, b } = await pair();
+    const set = (page, startingBalanceCents) => page.evaluate(async (cents) => {
+      const { settings } = await import('/js/data/store.js');
+      await settings.update({ startingBalanceCents: cents });
+    }, startingBalanceCents);
+    const held = (page) => page.evaluate(async () => (await (await import('/js/data/store.js')).settings.get()).startingBalanceCents);
+    await set(a, 5000000);
+    await sync(a, b);
+    assert.equal(await held(b), 5000000);
+    await set(a, 100);
+    await set(b, 200);
+    await sync(a, b, a);
+    assert.deepEqual([await held(a), await held(b)], [200, 200]);
+    await same(a, b);
+    const { a: stranger } = await pair();
+    await sync(stranger);
+    assert.equal(await held(stranger), null);
+  },
+
   async 'more rows than one answer or one push holds'() {
     const { a, b } = await pair();
     await a.evaluate(async () => {

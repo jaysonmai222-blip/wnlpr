@@ -8,7 +8,7 @@ Contracts between the parts that sign people in. How the records themselves are 
 - `js/account/gate.js`: `startGate()` listens once, on the document, and opens the popup when a visitor touches something in a section that would change anything. What is only looking around is marked `data-browse`; a dialog that a section lays over the page needs `data-gated` on its body.
 - `js/account/session.js`: signing up, in and out. `js/account/sync.js`: keeps the browser and the account the same. `js/account/server.js`: every request.
 
-A project made before there were backtests needs `supabase/backtests.sql` once, before the site that writes them goes live.
+A project made before there were backtests needs `supabase/backtests.sql` once, before the site that writes them goes live; the same goes for `supabase/settings.sql` and the starting balance.
 
 What really protects the records is in `supabase/schema.sql`: each account can reach only its own rows and images. The gate is a courtesy; the store also refuses to write for a visitor (`DataError` code `signed-out`).
 

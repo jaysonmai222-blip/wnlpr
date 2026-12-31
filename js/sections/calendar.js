@@ -3,7 +3,7 @@
 
 import { journals, subscribe } from '../data/store.js';
 import { addMonths, formatDate, isDate, isMonth, monthGrid, today } from '../data/dates.js';
-import { formatMoney } from '../data/money.js';
+import { formatMoney, shortMoney } from '../data/money.js';
 import { summarise } from '../data/results.js';
 import { ARROW, drawing } from '../marks.js';
 import { button, el, emptyState, errorState, field, input, loading, notify, openDialog, useStyles } from '../ui.js';
@@ -34,22 +34,6 @@ const ring = () => drawing('calendar-ring', 'path', { d: RING }, '0 0 40 40');
 const lastDay = (month) => monthGrid(month).flat().findLast((day) => day.inMonth).date;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
-
-/** For the narrow cells of a phone: +$350, −$1.2k. Never rounds a gain or a loss away to zero. */
-function shortMoney(cents) {
-  const size = Math.abs(cents);
-  if (size < 100) return formatMoney(cents, { sign: true });
-  const lead = cents < 0 ? '−$' : '+$';
-  let count = Math.round(size / 100);
-  let letter = '';
-  for (const next of ['k', 'm', 'b']) {
-    if (count < 1000) break;
-    const smaller = (size / 100) / { k: 1e3, m: 1e6, b: 1e9 }[next];
-    count = smaller < 9.95 ? Math.round(smaller * 10) / 10 : Math.round(smaller);
-    letter = next;
-  }
-  return lead + count + letter;
-}
 
 function percent(rate) {
   return rate == null ? '–' : `${Math.round(rate * 1000) / 10}%`;

@@ -55,15 +55,18 @@ export async function bringIn() {
         });
       }
     }
-    const [payments, tags] = [await get('transactions'), await get('tags')];
-    await write(['transactions', 'tags'], async (store, changed) => {
+    const [payments, tags, settings] = [await get('transactions'), await get('tags'), await get('settings')];
+    await write(['transactions', 'tags', 'settings'], async (store, changed) => {
       for (const payment of payments) {
         const there = await ask(store('transactions').get(payment.id));
         if (!there || payment.updatedAt > there.updatedAt) await ask(store('transactions').put(payment));
       }
       for (const tag of tags) if (!(await ask(store('tags').getKey(tag.key)))) await ask(store('tags').put(tag));
+      // What the account has set already stands.
+      for (const one of settings) if (!(await ask(store('settings').getKey(one.id)))) await ask(store('settings').put(one));
       changed({ store: 'transactions', id: null });
       changed({ store: 'tags', id: null });
+      changed({ store: 'settings', id: null });
     });
   });
   localStorage.setItem(MARK(), String(stamp));

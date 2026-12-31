@@ -45,6 +45,22 @@ export function formatMoney(cents, { sign = false } = {}) {
   return `${lead}$${dollars}.${rest}`;
 }
 
+// For narrow places: +$350, −$1.2k. Never rounds a gain or a loss away to zero.
+export function shortMoney(cents) {
+  const size = Math.abs(cents);
+  if (size < 100) return formatMoney(cents, { sign: true });
+  const lead = cents < 0 ? '−$' : '+$';
+  let count = Math.round(size / 100);
+  let letter = '';
+  for (const next of ['k', 'm', 'b']) {
+    if (count < 1000) break;
+    const smaller = (size / 100) / { k: 1e3, m: 1e6, b: 1e9 }[next];
+    count = smaller < 9.95 ? Math.round(smaller * 10) / 10 : Math.round(smaller);
+    letter = next;
+  }
+  return lead + count + letter;
+}
+
 // What to put back into an input: plain, with a minus from the keyboard.
 export function editMoney(cents) {
   if (cents == null) return '';
