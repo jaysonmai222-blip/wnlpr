@@ -37,27 +37,3 @@ export async function readPicture(file) {
     throw invalid('file', 'That image is damaged and cannot be opened.');
   }
 }
-
-const CHUNK = 3 * 8192; // a multiple of three, so the pieces join without padding
-
-export function toBase64(buffer) {
-  const bytes = new Uint8Array(buffer);
-  const parts = [];
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    parts.push(btoa(String.fromCharCode(...bytes.subarray(i, i + CHUNK))));
-  }
-  return parts.join('');
-}
-
-export function fromBase64(text) {
-  let raw;
-  try {
-    if (typeof text !== 'string') throw new TypeError();
-    raw = atob(text);
-  } catch {
-    throw invalid('data', 'An image in that file is damaged.');
-  }
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
-  return bytes;
-}

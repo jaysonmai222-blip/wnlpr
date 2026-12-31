@@ -279,16 +279,17 @@ const tests = {
   async 'two thousand entries stay quick'() {
     const page = await open();
     await page.evaluate(async () => {
-      const { exportAll, importAll } = await import('/js/data/store.js');
-      const backup = JSON.parse(await (await exportAll()).text());
-      for (let i = 0; i < 2000; i += 1) {
-        backup.transactions.push({
-          id: `t${i}`, type: i % 4 ? 'expense' : 'income', description: `Entry ${i}`, amountCents: 100 + i,
-          date: `2025-${String(1 + (i % 12)).padStart(2, '0')}-${String(1 + (i % 28)).padStart(2, '0')}`,
-          category: 'Other', notes: '', createdAt: i, updatedAt: i,
-        });
-      }
-      await importAll(new Blob([JSON.stringify(backup)]));
+      const { ask, write } = await import('/js/data/database.js');
+      await write(['transactions'], async (store, changed) => {
+        for (let i = 0; i < 2000; i += 1) {
+          await ask(store('transactions').add({
+            id: `t${i}`, type: i % 4 ? 'expense' : 'income', description: `Entry ${i}`, amountCents: 100 + i,
+            date: `2025-${String(1 + (i % 12)).padStart(2, '0')}-${String(1 + (i % 28)).padStart(2, '0')}`,
+            category: 'Other', notes: '', createdAt: i, updatedAt: i,
+          }));
+        }
+        changed({ store: 'transactions', id: null });
+      });
     });
     await rows(page, 2000);
     const ms = await page.evaluate(() => {

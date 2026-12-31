@@ -10,8 +10,8 @@ const DRAW_NEAR = 'cubic-bezier(.5, 0, .14, 1)';
 const placed = (x, y, scale) => `translate(${x}px, ${y}px) scale(${scale})`;
 
 /**
- * board: the part of the dashboard that moves, with the card in it; ground: the mist behind it; page: what comes, in a box
- * that fills the screen. Resolves `done` to true once the page fills it, or to false if back()
+ * board: the part of the dashboard that moves, with the card in it; ground: the mist behind it;
+ * page: what comes, in a box that fills the screen. Resolves `done` to true once the page fills it, or to false if back()
  * was called and the dashboard is as it was. Leaves nothing behind on either.
  */
 export function zoomInto({ card, board, ground, page }) {

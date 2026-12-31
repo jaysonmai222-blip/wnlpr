@@ -56,7 +56,7 @@
     max(var(--margin), calc(env(safe-area-inset-left) + 16px));
 }
 
-/* The name keeps to the left; the rest of the line stays open for what comes later. */
+/* The name keeps to the left, the account to the right. */
 .dashboard-header {
   display: flex;
   flex: none;

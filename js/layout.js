@@ -10,8 +10,6 @@ export function computeLayout(w, h) {
     dpr: Math.min(2, globalThis.devicePixelRatio || 1),
     // One brush length. Size every stroke, and leaf from this, never from raw pixels.
     unit: narrow ? Math.min(h * 0.8, w * 1.7) : Math.min(h, w * 0.7),
-    // The trunk rises here and leans in from the right.
-    trunkX: w * (narrow ? 0.86 : 0.82),
     // The trunk's foot lies below the screen, so the tree rises from beyond the edge.
     ground: h * 1.2,
     // Top of the low mist.

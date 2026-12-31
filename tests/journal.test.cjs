@@ -511,49 +511,6 @@ const tests = {
     assert.deepEqual(page.errors, []);
   },
 
-  async 'a page with images goes out in a backup and comes back'() {
-    const page = await open('#journal/2026-12-10', { days: [{ date: '2026-12-10' }] });
-    await write(page, 'Chart');
-    await sheet(page).press('End');
-    await paste(page, { image: [300, 200] });
-    await page.keyboard.type('Done');
-    await becomes(async () => words(await stored(page, '2026-12-10')), 'Chart|[image]|Done');
-    await page.getByRole('button', { name: 'All journals' }).click();
-    await wall(page);
-    const [download] = await Promise.all([
-      page.waitForEvent('download'), page.getByRole('button', { name: 'Back up' }).click()]);
-    const buffer = fs.readFileSync(await download.path());
-    const fresh = await open();
-    const [chooser] = await Promise.all([
-      fresh.waitForEvent('filechooser'), fresh.getByRole('button', { name: 'Restore' }).click()]);
-    await chooser.setFiles({ name: 'backup.json', mimeType: 'application/json', buffer });
-    await card(fresh, /December 10/).click();
-    await writable(fresh);
-    await becomes(() => drawn(fresh), 'Chart|[image]|Done');
-    await until(fresh, () => document.querySelector('.page-figure img')?.naturalWidth === 300);
-    assert.deepEqual(fresh.errors, []);
-  },
-
-  async 'a backup goes out and comes back'() {
-    const page = await open('#journal', { days: MIXED });
-    const [download] = await Promise.all([
-      page.waitForEvent('download'), page.getByRole('button', { name: 'Back up' }).click()]);
-    assert.match(download.suggestedFilename(), /^aevum-backup-\d{4}-\d\d-\d\d\.json$/);
-    const file = await download.path();
-    await inStore(page, async ({ journals }) => journals.remove((await journals.byDate('2026-12-10')).id));
-    await page.getByText('4 entries').waitFor();
-    const choose = async (given) => {
-      const [chooser] = await Promise.all([
-        page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Restore' }).click()]);
-      await chooser.setFiles(given);
-    };
-    await choose({ name: 'backup.json', mimeType: 'application/json', buffer: fs.readFileSync(file) });
-    await page.getByText('1 record added, 0 updated, 7 left as before.').waitFor();
-    await page.getByText('5 entries').waitFor();
-    await choose({ name: 'x.json', mimeType: 'application/json', buffer: Buffer.from('nonsense') });
-    await page.getByText('That file is not an Aevum backup').waitFor();
-  },
-
   async 'nothing sticks out at any size'() {
     const days = [...MIXED, { date: '2026-09-30', pnlCents: -123456789, notes: 'w'.repeat(300) }];
     const page = await open('#journal', { days });

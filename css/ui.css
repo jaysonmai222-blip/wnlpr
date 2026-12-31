@@ -83,7 +83,6 @@ textarea.ui-control { min-height: 5.6rem; resize: vertical; field-sizing: conten
   overflow: hidden auto;
   overscroll-behavior: contain;
 }
-.ui-dialog.is-medium { width: min(100vw - 24px, 46rem); }
 .ui-dialog.is-large { width: min(100vw - 24px, 76rem); height: calc(100 * var(--vh) - 24px); }
 .ui-dialog::backdrop { background: rgb(22 19 15 / .38); }
 .ui-dialog-sheet { padding: clamp(18px, 3vw, 36px); }

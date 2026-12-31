@@ -178,7 +178,7 @@ const tests = {
     const page = await open('#journal');
     const before = await contents(page);
     const press = (name, options) => opens(page, name, () => page.getByRole('button', { name, ...options }).first().click());
-    for (const name of ['ADD NEW JOURNAL', 'Back up', 'Restore']) await press(name);
+    await press('ADD NEW JOURNAL');
     assert.equal(await page.locator('dialog').count(), 0);
 
     await go(page, '#journal/2026-12-10', '.trade-toggle');
@@ -326,15 +326,11 @@ const tests = {
     });
     const kept = await contents(page);
     for (const text of ['Then sold at noon', '"missed":"None"', '"sessions":["London"]']) assert(kept.includes(text), text);
-    await page.getByText('Your records are saved to your account. A copy of your own never hurts.').waitFor();
   },
 
   async 'signing in on an open page frees it at once'() {
     const page = await open('#journal');
-    const text = page.locator('.journal-backup-text');
-    assert.match(await text.textContent(), /^Your records are kept only in this browser\./);
     await page.evaluate(async () => (await import('/js/data/whose.js')).setAccount({ id: 'y', email: 'a@b.c' }));
-    assert.match(await text.textContent(), /^Your records are saved to your account\./);
     await quietly(page, 'adding a journal', async () => {
       await page.click('.journal-add');
       await page.getByRole('button', { name: 'Create journal' }).click();

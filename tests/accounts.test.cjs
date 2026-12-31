@@ -396,7 +396,8 @@ const tests = {
     const codes = await page.evaluate(async () => Promise.all([
       () => journals.create({ date: '2026-02-01' }), () => tags.add('x'), () => tags.remove('AMD'),
       () => transactions.create({ type: 'expense', amountCents: 1, date: '2026-02-01', category: 'Other' }),
-      () => journals.remove('x'), async () => importAll(await exportAll()),
+      () => journals.remove('x'), () => trades.create('x'),
+      async () => images.add({ journalId: 'x', kind: 'entry', file: await picture() }),
       () => database.writeQuietly(['tags'], async (store) => { await database.ask(store('tags').put({ key: 'q', name: 'q' })); }),
     ].map(async (call) => (await refusal(call))?.code)));
     assert.deepEqual(new Set(codes), new Set(['signed-out']));
@@ -826,8 +827,16 @@ const tests = {
       await page.locator('.journal-create button[type=submit]').click();
       await page.locator('.page-sheet[contenteditable=true]').click();
       await page.keyboard.type('Written signed in');
-      await page.waitForFunction(async () => (await import('/js/account/sync.js')).getStatus().state === 'saved'
-        && (await import('/js/account/sync.js')).countLeft().then((left) => left === 0), null, { timeout: 10000, polling: 300 });
+      // Asked again and again from here: waitForFunction takes a promise for a yes.
+      const isSent = () => page.evaluate(async () => {
+        const [{ countLeft }, { journals }] = await Promise.all([import('/js/account/sync.js'), import('/js/data/store.js')]);
+        const [day] = await journals.list();
+        return JSON.stringify(day?.page ?? '').includes('Written signed in') && await countLeft() === 0;
+      });
+      for (const until = Date.now() + 10000; !(await isSent());) {
+        assert.ok(Date.now() < until, 'what was written was not sent');
+        await page.waitForTimeout(200);
+      }
       // Another device: looks around, is asked, signs in where it stands, and sees it.
       const other = await site({ width, height }, '#journal');
       await other.page.waitForSelector('.journal-add');
