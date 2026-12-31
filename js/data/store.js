@@ -8,7 +8,7 @@ import { DataError } from './errors.js';
 import { readPicture } from './pictures.js';
 import { dayResult } from './results.js';
 import {
-  BACKTEST, BOOKS, IMAGE, JOURNAL, TRADE, TRANSACTION, checkCategory, clean, cleanTag, complete, invalid, merge, tagKey,
+  BACKTEST, BOOKS, IMAGE, JOURNAL, SETTINGS, TRADE, TRANSACTION, checkCategory, clean, cleanTag, complete, invalid, merge, tagKey,
 } from './schema.js';
 
 export { DataError, subscribe };
@@ -104,13 +104,17 @@ function createBook(names) {
   }
 
   const journals = {
-    list: () => read([names.journals, names.trades], async (store) => {
+    // trades: true puts each day's trades with it, in order, as `trades`.
+    list: ({ trades: whole = false } = {}) => read([names.journals, names.trades], async (store) => {
       const [days, deals] = await Promise.all([
         ask(store(names.journals).getAll()), ask(store(names.trades).getAll()),
       ]);
       const byJournal = Map.groupBy ? Map.groupBy(deals, (trade) => trade.journalId) : grouped(deals);
       return days
-        .map((journal) => ({ ...journal, result: dayResult(journal, byJournal.get(journal.id)) }))
+        .map((journal) => {
+          const own = byJournal.get(journal.id) ?? [];
+          return { ...journal, result: dayResult(journal, own), ...(whole && { trades: own.sort(inOrder) }) };
+        })
         .sort((a, b) => (names.oneADay ? (a.date < b.date ? 1 : -1) : b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1)));
     }),
 
@@ -314,4 +318,22 @@ export const transactions = {
     await ask(store('transactions').delete(id));
     changed({ store: 'transactions', id });
   }),
+};
+
+// A single record, the same one on every device.
+const SETTINGS_ID = 'trading';
+
+export const settings = {
+  get: async () => (await getOne('settings', SETTINGS_ID)) ?? complete(SETTINGS, {}),
+
+  update(patch) {
+    const given = clean(SETTINGS, patch);
+    return write(['settings'], async (store, changed) => {
+      const current = await ask(store('settings').get(SETTINGS_ID));
+      const next = current ? touched(merge(SETTINGS, current, given)) : stamped(complete(SETTINGS, given), SETTINGS_ID);
+      await ask(store('settings').put(next));
+      changed({ store: 'settings', id: SETTINGS_ID });
+      return next;
+    });
+  },
 };

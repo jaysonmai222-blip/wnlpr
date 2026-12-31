@@ -54,6 +54,11 @@ export const MIGRATIONS = [
     // Until now this browser passed over backtests sent by other devices, so the account is read anew.
     transaction.objectStore('meta').delete('cursor');
   },
+  // What is set once rather than recorded. Read anew for the same reason.
+  (db, transaction) => {
+    db.createObjectStore('settings', { keyPath: 'id' });
+    transaction.objectStore('meta').delete('cursor');
+  },
 ];
 
 // The Journal and the backtests are two books of the same make: days, their trades and their images,
@@ -68,7 +73,7 @@ export const bookOf = (store) => BOOKS.find((book) => ROLES.some((role) => book[
 export const roleOf = (store) => ROLES.find((role) => BOOKS.some((book) => book[role] === store));
 
 // In the order they are sent to an account: nothing before the day it belongs to.
-export const EVERYTHING = [...BOOKS.flatMap((book) => ROLES.map((role) => book[role])), 'tags', 'transactions'];
+export const EVERYTHING = [...BOOKS.flatMap((book) => ROLES.map((role) => book[role])), 'tags', 'transactions', 'settings'];
 
 const SHORT = 200;
 const LONG = 20000;
@@ -215,6 +220,13 @@ export const TRANSACTION = {
   date: day,
   category: short,
   notes: long,
+};
+
+export const SETTINGS = {
+  startingBalanceCents: field(null, (value, name) => { // before the first day in the Journal
+    if (value !== null && !(money.clean(value, name) > 0)) throw invalid(name, 'The starting balance must be above zero.');
+    return value;
+  }),
 };
 
 export function tagKey(name) {

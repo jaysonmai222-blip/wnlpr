@@ -165,6 +165,10 @@ const tests = {
     await quietly(page, 'the other two', async () => {
       await go(page, '#expenses', '.expenses-row');
       await page.getByText('Data feed', { exact: true }).click();
+      await page.click('[data-range="YTD"]');
+      await page.click('[data-range="All"]');
+      await page.click('.performance-curve');
+      await page.keyboard.press('ArrowLeft');
       await go(page, '#refinement', '.refinement-title');
       await page.click('.refinement-title');
     });
@@ -205,7 +209,7 @@ const tests = {
     await press('Create journal');
     await page.getByRole('button', { name: 'Cancel' }).click();
     await go(page, '#expenses', '.expenses-row');
-    for (const name of ['ADD EXPENSE', 'ADD INCOME', 'Edit', 'Delete']) await press(name);
+    for (const name of ['ADD EXPENSE', 'ADD INCOME', 'Set starting balance', 'Edit', 'Delete']) await press(name);
     for (const label of ['Category', 'From', 'Order']) await opens(page, label, () => page.getByLabel(label, { exact: true }).click());
 
     assert.equal(await contents(page), before);

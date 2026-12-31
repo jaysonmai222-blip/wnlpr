@@ -1,5 +1,5 @@
-// A plain account of what trading costs and brings in. It keeps its own records and never reads
-// the journal: a day's result is not a payment.
+// A plain account of what trading costs and brings in, with its own records. The results of the Journal
+// are shown beside it (expenses/performance.js) and never counted in it: a day's result is not a payment.
 
 import { formatDate, isDate, today } from '../data/dates.js';
 import { DataError } from '../data/errors.js';
@@ -7,6 +7,7 @@ import { editMoney, formatMoney, parseMoney } from '../data/money.js';
 import { totals } from '../data/results.js';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, subscribe, transactions } from '../data/store.js';
 import { button, confirm, el, emptyState, errorState, field, input, loading, notify, openDialog, textarea, useStyles } from '../ui.js';
+import { createPerformance } from './expenses/performance.js';
 
 const CATEGORIES = { expense: EXPENSE_CATEGORIES, income: INCOME_CATEGORIES };
 const WORDS = { expense: 'Expense', income: 'Income' };
@@ -243,8 +244,10 @@ export function createSection({ body }) {
     kind: 'quiet', class: 'ui-button is-quiet expenses-toggle', 'aria-controls': 'expenses-filters', 'data-browse': true,
   });
 
+  const trading = createPerformance();
   const account = el('div', { class: 'expenses-account', hidden: true },
     el('section', { 'aria-label': 'Totals' }, summary.node),
+    trading.node,
     el('section', { class: 'expenses-history', 'aria-label': 'History' },
       el('div', { class: 'expenses-history-head' }, heading, count, toggle),
       filterBar, filtered.node, ledger, state));
@@ -256,7 +259,7 @@ export function createSection({ body }) {
         button('ADD EXPENSE', () => open('expense'), { kind: 'solid' }),
         button('ADD INCOME', () => open('income')))),
     problem, account,
-    el('p', { class: 'expenses-aside' }, 'Journal results are not counted here.'));
+    el('p', { class: 'expenses-aside' }, 'Journal results are not counted in the totals or the history.'));
 
   // ---------- Filters ----------
 
@@ -427,7 +430,7 @@ export function createSection({ body }) {
   showFilters();
   unfold(Object.values(filters).some((value) => value && value !== 'all'));
   root.style.visibility = 'hidden'; // rather than a moment of bare text
-  useStyles('expenses').then(() => { root.style.visibility = ''; });
+  Promise.all(['expenses', 'performance'].map(useStyles)).then(() => { root.style.visibility = ''; });
   body.append(root);
   const unsubscribe = subscribe(({ store }) => store === 'transactions' && refresh());
   refresh();
@@ -436,6 +439,7 @@ export function createSection({ body }) {
     destroy() {
       gone = true;
       unsubscribe();
+      trading.destroy();
       closeForm?.();
       rows.clear();
     },

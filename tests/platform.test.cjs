@@ -110,7 +110,10 @@ async function walk(browser, size) {
   // The books know nothing of it.
   await page.locator('.shell-link[data-section="expenses"]').click();
   await page.getByRole('heading', { level: 1, name: /expenses/i }).waitFor();
-  assert.ok(!/200\.00/.test(await page.locator('.shell-main').innerText()), 'journal results leaked into the expenses');
+  await page.locator('.performance-figures').getByText(/[-−]\$200\.00/).waitFor(); // shown apart from them
+  for (const part of ['.expenses-totals', '.expenses-history']) {
+    assert.ok(!/200\.00/.test(await page.locator(part).innerText()), 'journal results leaked into the expenses');
+  }
   for (const [open, text, amount] of [['Add expense', 'Evaluation', '149.10'], ['Add income', 'Payout', '1000.20']]) {
     await page.getByRole('button', { name: new RegExp(open, 'i') }).first().click();
     const dialog = page.locator('dialog[open]');

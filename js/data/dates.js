@@ -67,6 +67,16 @@ export function monthGrid(month) {
   return weeks;
 }
 
+// A day as a whole number, one more for each day later: for distances between days. In UTC every
+// day is equally long, so nothing is lost on the way there and back.
+export function dayNumber(date) {
+  if (!isDate(date)) throw new DataError('invalid', 'That is not a day in the calendar.', { field: 'date' });
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(0).setUTCFullYear(y, m - 1, d) / 864e5;
+}
+
+export const addDays = (date, n) => new Date((dayNumber(date) + n) * 864e5).toISOString().slice(0, 10);
+
 // 'month' also takes a full date. Anything that is not a date gives an empty string.
 export function formatDate(date, style = 'medium') {
   if (style === 'month') {

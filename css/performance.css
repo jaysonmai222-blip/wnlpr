@@ -1,0 +1,81 @@
+/* Trading performance on the Expenses page: js/sections/expenses/performance.js. It sits inside .expenses. */
+
+.performance { margin-bottom: clamp(40px, 7vh, 72px); }
+.performance-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 1.25rem; }
+.performance-heading { margin: 0; font: 400 1.25rem / 1.4 var(--serif); letter-spacing: .06em; }
+.performance-source { color: var(--flat); font-size: .875rem; }
+.performance .performance-balance { margin: 0 -.4em 0 auto; color: var(--ink-soft); font-size: .8125rem; }
+
+.performance-ranges { display: flex; flex-wrap: wrap; gap: 0 1rem; margin-left: -.4em; }
+.performance-ranges > .ui-button { min-width: 44px; color: var(--ink-soft); }
+/* The first and last stand on the edges of the page. */
+.performance-ranges > .ui-button:first-child { text-align: left; }
+.performance-ranges > [aria-pressed="true"] {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--crimson-deep);
+  text-decoration-thickness: 1px;
+  text-underline-offset: .5em;
+}
+
+/* ---------- Figures ---------- */
+
+.performance-figures { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: .75rem !important; }
+.performance-figures > div { padding-inline: clamp(14px, 2vw, 28px); border-left: 1px solid var(--line-soft); }
+.performance-figures > div:first-child { padding-left: 0; border-left: 0; }
+.performance-figures dt { color: var(--ink-soft); font-size: .8125rem; letter-spacing: .03em; }
+.performance-value { margin-top: .1rem !important; font-size: 1.375rem; line-height: 1.35; overflow-wrap: anywhere; }
+.performance [data-tone="gain"] { color: var(--gain); }
+.performance [data-tone="loss"] { color: var(--loss); }
+.performance-value[data-tone="none"] { color: var(--flat); font-size: 1.125rem; line-height: 1.65; }
+.performance-note { color: var(--flat); font-size: .8125rem; line-height: 1.4; text-wrap: balance; }
+.performance-figures.is-ratios { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-top: 1.25rem; border-top: 1px solid var(--line-soft); }
+.performance .performance-left { margin-top: 1rem; color: var(--flat); font-size: .8125rem; }
+
+/* ---------- The curve ---------- */
+
+.performance-curve { position: relative; height: clamp(220px, 34vh, 320px); margin-block: 1.5rem; cursor: crosshair; touch-action: pan-y; -webkit-tap-highlight-color: transparent; }
+.performance-curve:focus { outline: none; }
+.performance-curve:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.performance-plot { display: block; width: 100%; height: 100%; }
+.performance-line { stroke: var(--line-soft); }
+.performance-line.is-zero { stroke: rgb(22 19 15 / .42); }
+.performance-label { fill: var(--flat); font: 400 .8125rem var(--serif); }
+.performance-wash { fill: rgb(22 19 15 / .05); }
+.performance-ink { fill: none; stroke: var(--ink); stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; }
+.performance-end { fill: var(--ink); }
+.performance-thread { stroke: rgb(22 19 15 / .42); }
+.performance-dot { fill: var(--crimson-deep); stroke: var(--paper); stroke-width: 2; }
+.performance-tip {
+  position: absolute;
+  display: grid;
+  padding: .5rem .8rem;
+  border: 1px solid var(--line);
+  background: var(--sheet);
+  color: var(--ink-soft);
+  font-size: .8125rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.performance-tip-total { color: var(--ink); font-weight: 400; font-size: 1.125rem; }
+.performance-nothing { margin-block: 1.5rem; padding-block: 2.5rem; border-block: 1px solid var(--line-soft); text-align: center; }
+.performance-quiet { color: var(--ink-soft); }
+
+.performance-form { display: grid; gap: 1.25rem; }
+
+@media (max-width: 760px) {
+  .performance-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 1.1rem; }
+  .performance-figures > div:nth-child(odd) { padding-left: 0; border-left: 0; }
+  .performance-value { font-size: 1.1875rem; }
+}
+@media (max-width: 600px) {
+  .performance { margin-bottom: 36px; }
+  .performance .performance-balance { margin-left: -.4em; }
+  .performance-ranges { justify-content: space-between; gap: 0; }
+}
+
+@media (forced-colors: active) {
+  .performance-ink, .performance-line, .performance-thread { stroke: CanvasText; }
+  .performance-wash { fill: none; }
+  .performance-label, .performance-end { fill: CanvasText; }
+}

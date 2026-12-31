@@ -8,7 +8,7 @@
 create table public.records (
   user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
   store text not null check (store in ('journals', 'trades', 'images', 'tags', 'transactions',
-    'backtests', 'backtestTrades', 'backtestImages')), -- supabase/backtests.sql added these
+    'backtests', 'backtestTrades', 'backtestImages', 'settings')), -- the last four came with backtests.sql and settings.sql
   id text not null check (length(id) between 1 and 200),
   data jsonb,               -- null once deleted; the row stays, to tell the other devices
   device text not null check (length(device) <= 100), -- which browser wrote it last
