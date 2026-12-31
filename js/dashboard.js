@@ -65,11 +65,8 @@ function createBrand() {
   return brand;
 }
 
-/**
- * onpress(id, card) is called when a card is pressed; onnear(id) when one is likely to be,
- * so that what lies behind it can be made ready.
- */
-export function createDashboard(root, { onpress, onnear } = {}) {
+/** onpress(id, card) is called when a card is pressed. */
+export function createDashboard(root, { onpress } = {}) {
   const mist = el('div', 'dashboard-mist');
   mist.setAttribute('aria-hidden', 'true');
   const header = el('header', 'dashboard-header', createBrand(), ...[accountLink()].filter(Boolean));
@@ -88,13 +85,6 @@ export function createDashboard(root, { onpress, onnear } = {}) {
     const card = cardOf(event);
     if (card) onpress?.(card.dataset.section, card);
   });
-  for (const card of cards.querySelectorAll('.card')) {
-    card.addEventListener('pointerenter', () => onnear?.(card.dataset.section));
-    card.addEventListener('focus', (event) => {
-      // Tabbing along the cards, not being handed the focus on the way back.
-      if (root.contains(event.relatedTarget)) onnear?.(card.dataset.section);
-    });
-  }
 
   let animations = [];
   let settled = null;

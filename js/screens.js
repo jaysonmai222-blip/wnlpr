@@ -1,16 +1,18 @@
 // Moves between the screens. From the entrance to the dashboard: entrance -> descending ->
 // dashboard, one way, once. From there to the sections and back, as often as wanted: a card
-// that is pressed goes through `leaving`, js/voyage.js; everything else is a short fade.
+// that is pressed is zoomed into, js/zoom.js; everything else is a short fade.
 // The current screen is kept on <html data-screen>. Whatever breaks on the way, the visitor
 // still arrives; only without a dashboard to arrive at do they stay.
 
 import { TITLES, createRouter, same } from './router.js';
+import { zoomInto } from './zoom.js';
 
 const ARRIVAL = 2600; // the entrance has settled by now, so heavy work cannot make it stutter
 const FADE = 350; // the plain cross-fade, when the descent is unwanted or unavailable
 const GRACE = 1500; // how far past its own length the descent may run before it is cut short
 const BOARD_LIMIT = 8000; // how long a press waits for a dashboard still loading
 const SECTION_LIMIT = 600; // how long a fade waits for its section, so that it does not show it empty
+const HEAD_START = 160; // the same before a zoom, on which it still has time to come
 const REVEAL_LIMIT = 4000; // nor may a stalled reveal keep the dashboard out of reach
 
 const root = document.documentElement;
@@ -35,7 +37,7 @@ export function createScreens({ scene, landing }) {
   const descentModule = import('./descent.js');
   descentModule.catch(() => {}); // noted when it is needed
   const dashboard = import('./dashboard.js')
-    .then(({ createDashboard }) => createDashboard(section, { onpress: press, onnear: near }))
+    .then(({ createDashboard }) => createDashboard(section, { onpress: press }))
     .catch((error) => note('the dashboard could not be built.', error));
 
   const router = createRouter({ onchange: () => follow() });
@@ -43,10 +45,9 @@ export function createScreens({ scene, landing }) {
 
   let here = null; // the address on screen, once past the entrance
   let moving = false;
-  let bound = null; // where the move under way leads
-  let chosen = null; // the card just pressed: only then does the next move play the voyage
+  let chosen = null; // the card just pressed: only then does the next move zoom into it
   let shell = null;
-  let voyages = null;
+  let zooming = null; // the zoom under way
 
   let descent = null;
   let plan = 0;
@@ -197,7 +198,6 @@ export function createScreens({ scene, landing }) {
       else setTimeout(resolve, 200);
     });
     openShell().catch(() => {}); // noted when it is needed
-    if (!reducedMotion.matches) (await openVoyages().catch(() => null))?.preload();
     for (const name of Object.keys(TITLES)) await import(`./sections/${name}.js`).catch(() => {});
   }
 
@@ -205,16 +205,6 @@ export function createScreens({ scene, landing }) {
     const { createShell } = await import('./shell.js');
     shell ??= createShell({ go: router.go });
     return shell;
-  }
-
-  async function openVoyages() {
-    const { createVoyages } = await import('./voyage.js');
-    voyages ??= createVoyages({ dashboard: section });
-    return voyages;
-  }
-
-  function near(name) {
-    if (here?.section === 'dashboard' && !moving && !reducedMotion.matches) voyages?.prepare(name);
   }
 
   function press(name, card) {
@@ -230,13 +220,13 @@ export function createScreens({ scene, landing }) {
       return;
     }
     if (moving) {
-      // Another way was taken meanwhile: a voyage ends early, and the loop below goes on.
-      if (!same(router.address(), bound)) voyages?.cut();
+      // Another way was taken meanwhile. Back turns the zoom round; the loop below does the rest.
+      if (turnedBack()) zooming?.back();
       return;
     }
     moving = true;
     while (!same(router.address(), here)) {
-      const to = bound = router.address();
+      const to = router.address();
       const card = chosen;
       chosen = null;
       try {
@@ -247,9 +237,10 @@ export function createScreens({ scene, landing }) {
       }
       document.title = here.section === 'dashboard' ? 'AEVUM' : `${TITLES[here.section]} · AEVUM`;
     }
-    bound = null;
     moving = false;
   }
+
+  const turnedBack = () => router.address().section === 'dashboard';
 
   /** Resolves to the address that is then on screen. */
   async function move(to, card) {
@@ -272,21 +263,24 @@ export function createScreens({ scene, landing }) {
         return stayHome(card);
       }
       const ready = shell.prepare(to);
-      if (card && !reducedMotion.matches) {
-        const covered = await voyage(to, card);
-        if (router.address().section === 'dashboard') { // turned back on the way
-          await Promise.all([voyages?.lift(FADE), shell.leave()]);
+      const moved = card && !reducedMotion.matches;
+      await Promise.race([ready, wait(moved ? HEAD_START : SECTION_LIMIT)]);
+      if (moved && !turnedBack()) {
+        let arrived = false;
+        try {
+          arrived = await zoom(card);
+        } catch (error) {
+          note('the way to the page could not be shown.', error);
+        }
+        if (turnedBack()) {
+          await shell.leave(arrived ? FADE : 0);
           return stayHome(card);
         }
-        if (covered) {
-          await shell.show();
-          await voyages.lift(FADE);
-        } else {
-          await Promise.race([ready, wait(SECTION_LIMIT)]);
-          await Promise.all([shell.show(FADE), voyages?.lift(FADE)]);
-        }
+        await shell.show(arrived ? 0 : FADE);
+      } else if (turnedBack()) {
+        await shell.leave();
+        return stayHome(card);
       } else {
-        await Promise.race([ready, wait(SECTION_LIMIT)]);
         await shell.show(FADE);
       }
       root.dataset.screen = 'section';
@@ -297,21 +291,19 @@ export function createScreens({ scene, landing }) {
     }
   }
 
-  /** Resolves to true if the screen is covered with paper, false if a fade has to do. */
-  async function voyage(to, card) {
-    const calm = () => voyages?.cut();
+  /** Resolves to true once the page fills the screen, false if it turned back on the way. */
+  async function zoom(card) {
+    const calm = () => zooming.finish();
+    const [board, ground] = ['sheet', 'mist'].map((name) => section.querySelector(`.dashboard-${name}`));
+    zooming = zoomInto({ card, board, ground, page: shell.node });
+    shell.uncover();
     reducedMotion.addEventListener('change', calm);
-    card.setAttribute('aria-busy', 'true');
     try {
-      await openVoyages();
-      if (!same(router.address(), to)) return false; // turned back while it was loading
-      return await voyages.play(to.section, card, { onstart: () => card.removeAttribute('aria-busy') });
-    } catch (error) {
-      note('the way to the page could not be shown.', error);
-      return false;
+      return await zooming.done;
     } finally {
-      card.removeAttribute('aria-busy');
       reducedMotion.removeEventListener('change', calm);
+      zooming.clear();
+      zooming = null;
     }
   }
 
@@ -349,7 +341,6 @@ export function createScreens({ scene, landing }) {
   button.addEventListener('click', enter);
   reducedMotion.addEventListener('change', () => {
     if (root.dataset.screen === 'entrance' && landing.art()) planDescent();
-    else if (here) getReady(); // the voyages may be wanted now
   });
   // Pressed before this file had loaded: see index.html.
   if (router.address().section !== 'dashboard') openDirectly();

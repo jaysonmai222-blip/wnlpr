@@ -1,5 +1,5 @@
 // The whole of AEVUM together, nothing replaced: node tests/platform.test.cjs [folder for pictures]
-// With a folder it only takes pictures of the four voyages and the empty pages.
+// With a folder it only takes pictures of the empty pages.
 // Enters, goes through every card, writes a day, sees it in the Calendar, keeps the books.
 
 const assert = require('node:assert/strict');
@@ -44,10 +44,6 @@ async function walk(browser, size) {
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
-  // The voyage as it is, with its seek() in reach for the pictures.
-  await page.route(/\/js\/voyage\.js$/, (route) => route.fulfill({ contentType: 'text/javascript', body: `
-    import * as real from './voyage.js?real';
-    export function createVoyages(options) { return window.voyages = real.createVoyages(options); }` }));
   const shot = async (name) => pictures && page.screenshot({ path: path.join(pictures, `${label}-${name}.png`) });
   const fits = async (where) => assert.ok(await page.evaluate(() => {
     const sheet = document.querySelector('.shell-sheet');
@@ -59,25 +55,12 @@ async function walk(browser, size) {
   await page.getByRole('button', { name: 'ENTER' }).click();
   await settled(page);
 
-  // Every card, by its own object, and back again.
+  // Every card, and back again.
   for (const [i, name] of ['journal', 'calendar', 'expenses', 'refinement'].entries()) {
-    await page.waitForFunction(() => window.voyages, null, { timeout: 20000 });
-    if (pictures) await page.evaluate(() => window.voyages.seek(0));
     await page.locator(`.card[data-section="${name}"]`).click();
-    if (pictures) {
-      await page.waitForSelector('canvas.voyage', { timeout: 20000 });
-      const length = await page.evaluate(() => window.voyages.length);
-      for (const [n, at] of [0.09, 0.2, 0.32, 0.48, 0.64, 0.78, 0.88, 1].entries()) {
-        await page.evaluate((ms) => window.voyages.seek(ms), Math.round(length * at) - (at === 1 ? 1 : 0));
-        await page.waitForTimeout(100);
-        await shot(`voyage-${name}-${n}`);
-      }
-      await page.evaluate(() => window.voyages.seek(null));
-    }
     await screenIs(page, 'section');
     await page.getByRole('heading', { level: 1, name: new RegExp(name, 'i') }).waitFor();
     assert.equal(new URL(page.url()).hash, `#${name}`);
-    await page.waitForFunction(() => !document.querySelector('canvas.voyage'), null, { timeout: 20000 });
     await page.waitForTimeout(400);
     await fits(name);
     await shot(`empty-${name}`);

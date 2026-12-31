@@ -1,6 +1,6 @@
 # AEVUM
 
-A personal trading journal. The entrance is an ink tree with falling crimson leaves, the name and an ENTER button. ENTER descends through the painting to the dashboard, which has four cards: Journal, Calendar, Expenses and Refinement. Each card opens through an animated object: a book, a desk calendar, a vault, an anvil. Journal, Calendar and Expenses are working pages; Refinement is a placeholder. Anyone can look around; writing needs an account, and what is written is kept in it and follows its owner to every device.
+A personal trading journal. The entrance is an ink tree with falling crimson leaves, the name and an ENTER button. ENTER descends through the painting to the dashboard, which has four cards: Journal, Calendar, Expenses and Refinement. A card that is pressed is zoomed into, and its page is there. Journal, Calendar and Expenses are working pages; Refinement is a placeholder. Anyone can look around; writing needs an account, and what is written is kept in it and follows its owner to every device.
 
 How it is put together, the design system and what is left to do: [docs/PROJECT.md](docs/PROJECT.md).
 
@@ -26,4 +26,4 @@ This needs [Playwright](https://playwright.dev) and its Chromium installed; the 
 
 ## Licence of the font
 
-Kaisei Tokumin is under the SIL Open Font License; its licence is in `fonts/`. Three.js is under the MIT licence, in `js/vendor/`.
+Kaisei Tokumin is under the SIL Open Font License; its licence is in `fonts/`.

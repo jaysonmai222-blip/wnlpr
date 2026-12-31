@@ -1,6 +1,6 @@
 # Working on AEVUM
 
-Read `docs/PROJECT.md` (entrance, dashboard, design system) and `docs/PLATFORM.md` (contracts for objects, sections and data) first, and only the files your task touches after that.
+Read `docs/PROJECT.md` (entrance, dashboard, design system) and `docs/PLATFORM.md` (contracts for sections and data) first, and only the files your task touches after that.
 
 - **Never push, open a pull request or deploy without jay's explicit approval.** Vercel publishes every branch that is pushed. Work and commit locally. The repository is public: no trading or financial data in it.
 - **Manager.** One Manager leads each task: it inspects, splits the work, chooses the smallest effective team (1 to 10), gives each agent its own prompt with files it owns, files it must not touch, the deliverable and the checks, then reviews and integrates everything itself. No two agents edit the same file. Only the Manager commits, and only the Manager starts agents.

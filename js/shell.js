@@ -121,6 +121,9 @@ export function createShell({ go }) {
       await mount(address);
     },
 
+    /** Lets it be seen while it is still on its way: js/zoom.js. */
+    uncover: () => node.classList.remove('is-waiting'),
+
     /** Shows what was prepared, at once or over `fade` ms. */
     async show(fade = 0) {
       node.classList.remove('is-waiting');
