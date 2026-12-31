@@ -1,0 +1,19 @@
+/* Refinement: js/sections/refinement.js. Almost nothing, on purpose. */
+
+.refinement { color: var(--ink); font: 400 1rem / 1.6 var(--serif); }
+.refinement-title { margin: 0; font: 400 clamp(1.375rem, calc(1rem + 1vw), 1.9375rem) / 44px var(--serif); letter-spacing: .17em; }
+.refinement-rest {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 1.75rem;
+  min-height: calc(62 * var(--vh)); /* the middle of the paper left below the title */
+  padding-block: 2rem;
+  text-align: center;
+}
+.refinement-ring { width: 76px; fill: var(--ink); opacity: .82; }
+.refinement-text { margin: 0; color: var(--ink-soft); letter-spacing: .02em; }
+
+@media (forced-colors: active) {
+  .refinement-ring { fill: CanvasText; }
+}

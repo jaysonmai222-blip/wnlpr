@@ -4,18 +4,22 @@ What to know before changing AEVUM. How to run and test it is in the [README](..
 
 ## Architecture
 
-A static site: one HTML page, plain CSS and JavaScript modules. No build step, framework, dependencies or server code. Vercel serves the files as they are; `.vercelignore` keeps `tests/` and `docs/` off the site.
+A static site: one HTML page, plain CSS and JavaScript modules. No build step, framework or server code. Three.js draws the card objects; it is kept in the repository as one minified file, about 150 kB on the wire, and fetched only after the dashboard is quiet. Vercel serves the files as they are; `.vercelignore` keeps `tests/` and `docs/` off the site.
 
 The entrance is `<main class="scene">`: three canvases (`#far`, `#back`, `#front`) with the name and button as ordinary HTML between them. The dashboard is `<section id="dashboard">`, which lies behind the scene and starts hidden.
 
 ## Screen flow
 
-`js/screens.js` keeps the current screen on `<html data-screen>`. It goes one way, once; a reload starts again.
+`js/screens.js` keeps the current screen on `<html data-screen>`. From the entrance to the dashboard it goes one way, once; a reload there starts again.
 
 1. `entrance`: the tree is painted and leaves fall. The descent is prepared once the entrance has settled, and again after a repaint.
 2. `descending`: set by ENTER. The dashboard is unhidden as bare paper, the camera runs for 3.6 s, and the dashboard is revealed from 70% of the way.
 3. `dashboard`: the scene is hidden, the leaves stop, the canvases are emptied and focus moves to the dashboard.
 
+4. `leaving`: a card was pressed. `js/voyage.js` plays its object and `js/shell.js` prepares the page underneath.
+5. `section`: a page is shown. Its address is in the hash, so it can be reloaded, linked and left with Back. Opening such an address skips the entrance.
+
+- With reduced motion, or without WebGL, a card gives a 350 ms fade.
 - With reduced motion there is a still picture and a 350 ms fade instead of the descent.
 - If the descent fails or stalls, the scene fades out and the dashboard appears anyway.
 - If the dashboard cannot be built, the visitor stays at the entrance.
@@ -30,6 +34,13 @@ The entrance is `<main class="scene">`: three canvases (`#far`, `#back`, `#front
 | `js/motion.js` | The wind and the falling leaves | `main.js` |
 | `js/screens.js` | Moves between the screens | `main.js` |
 | `js/descent.js` | The camera and the sheets it passes | `screens.js`, loaded with `import()` |
+| `js/router.js` | Reads and sets the address | `screens.js`, `shell.js` |
+| `js/voyage.js` | From a card, through its object, to its page | `screens.js`, loaded with `import()` |
+| `js/shell.js` | Header and frame of every page | `screens.js`, loaded with `import()` |
+| `js/marks.js` | The brushed arrow and the letters of the name | dashboard, shell, sections |
+| `js/ui.js` | Buttons, fields, dialogs, notices, states | the sections |
+| `js/objects/`, `js/sections/`, `js/data/` | See [PLATFORM.md](PLATFORM.md) | |
+| `js/vendor/three.js` | Three.js 0.188, only the parts used | `js/objects/studio.js` |
 | `js/dashboard.js` | Header and four cards; the list is `SECTIONS` | `screens.js`, loaded with `import()` |
 | `js/art/tree.js` | `paintTree`, `paintFoot`, `paintSpray`, `finish` | `main.js`, `descent.js`, `passing.js` |
 | `js/art/passing.js` | `paintBranches`, `paintBands`, `scatterLeaves` | `descent.js` |
@@ -61,12 +72,11 @@ The entrance is `<main class="scene">`: three canvases (`#far`, `#back`, `#front
 - Paint once, then only move. Free a canvas by setting its size to 0.
 - Comments say why, in plain English.
 
-## Not built yet
+## Status
 
-- The Journal, Calendar, Expenses and Refinement pages. The cards are buttons with `data-section`, and pressing one does nothing.
-- Settings and further navigation. The header has room for them.
-- A way back to the entrance other than a reload.
-- Data storage. There is no database, account or browser storage; nothing is saved.
+- Built: entrance, descent, dashboard, the four card animations, Journal, Calendar and Expenses.
+- Refinement is a placeholder on purpose; jay has larger plans for it.
+- Records live in the visitor's own browser (IndexedDB). There are no accounts and nothing syncs between devices. Moving to a server means replacing `js/data/store.js` behind the same functions, and using its export for what is already recorded.
 
 ## Known issues
 

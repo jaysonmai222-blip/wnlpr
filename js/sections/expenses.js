@@ -1,0 +1,443 @@
+// A plain account of what trading costs and brings in. It keeps its own records and never reads
+// the journal: a day's result is not a payment.
+
+import { formatDate, isDate, today } from '../data/dates.js';
+import { DataError } from '../data/errors.js';
+import { editMoney, formatMoney, parseMoney } from '../data/money.js';
+import { totals } from '../data/results.js';
+import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, subscribe, transactions } from '../data/store.js';
+import { button, confirm, el, emptyState, errorState, field, input, loading, notify, openDialog, textarea, useStyles } from '../ui.js';
+
+const CATEGORIES = { expense: EXPENSE_CATEGORIES, income: INCOME_CATEGORIES };
+const WORDS = { expense: 'Expense', income: 'Income' };
+const PATIENCE = 250; // ms before "Loading" is worth showing
+const LONG_AMOUNT = 13; // characters; longer ones get a line of their own on phones
+
+const NO_FILTERS = { kind: 'all', from: '', to: '' };
+// Outside the section, so the choices are still there after a look at another page.
+let filters = { ...NO_FILTERS };
+let order = 'newest';
+
+const signed = ({ type, amountCents }) => formatMoney(type === 'expense' ? -amountCents : amountCents, { sign: true });
+
+// 'all', 'expense', 'income', or a category under its type: 'Other' is in both.
+function matches({ type, category, date }, { kind, from, to }) {
+  return (kind === 'all' || kind === type || kind === `${type}:${category}`)
+    && (!from || date >= from) && (!to || date <= to);
+}
+
+/** The sheet for a new record, or for `record` when it is being edited. onsaved runs once it is shut. */
+function openForm({ type, record = null, onclose, onsaved }) {
+  const noun = WORDS[type].toLowerCase();
+  // Made now, not on Save: however often Save is pressed, it is one payment.
+  const id = record?.id ?? crypto.randomUUID?.();
+  const start = {
+    description: record?.description ?? '',
+    amount: editMoney(record?.amountCents),
+    date: record?.date ?? today(),
+    category: record?.category ?? '',
+    notes: record?.notes ?? '',
+  };
+
+  const categories = el('select', { name: 'category', required: true },
+    !record && el('option', { value: '' }, 'Choose a category'),
+    CATEGORIES[type].map((name) => el('option', { value: name }, name)));
+  const fields = {
+    description: field('Description', input({ name: 'description', maxLength: 200, required: true }), { wide: true }),
+    amount: field('Amount in dollars', input({ name: 'amount', inputMode: 'decimal', placeholder: '0.00', required: true })),
+    date: field('Date', input({ name: 'date', type: 'date', max: '9999-12-31', required: true })),
+    category: field('Category', categories, { wide: true }),
+    notes: field('Notes, if any', textarea({ name: 'notes', maxLength: 20000 }), { wide: true }),
+  };
+  const hint = el('p', { class: 'ui-hint expenses-hint', role: 'status' });
+  const setHint = () => {
+    hint.textContent = type === 'income' && categories.value === 'Refunds'
+      ? 'Record a refund here once, and leave the original expense as it is, so that it is not counted twice.' : '';
+  };
+  for (const [name, { control, setError }] of Object.entries(fields)) {
+    control.value = start[name];
+    control.addEventListener('input', () => setError(null));
+  }
+  categories.addEventListener('change', setHint);
+  setHint();
+
+  const typed = () => Object.fromEntries(Object.entries(fields).map(([name, { control }]) => [name, control.value]));
+  const isTouched = () => fields.date.control.validity.badInput
+    || Object.entries(typed()).some(([name, value]) => value !== start[name]);
+
+  // The record as typed, or null once every wrong field says what is wrong with it.
+  function read() {
+    const { description, amount, date, category, notes } = typed();
+    const wrong = {};
+    let amountCents = null;
+    if (!description.trim()) wrong.description = 'Say what it was for.';
+    try {
+      amountCents = parseMoney(amount);
+      if (amountCents === null) wrong.amount = 'Enter an amount.';
+      else if (amountCents <= 0) wrong.amount = 'Enter an amount above zero, without a minus.';
+    } catch (error) {
+      // The shared message gives a loss as its example, which would be refused here.
+      wrong.amount = /large/.test(error.message) ? error.message : 'Enter an amount like 150 or 1,250.50.';
+    }
+    if (!isDate(date)) wrong.date = 'Enter a whole date.';
+    if (!category) wrong.category = 'Choose a category.';
+    for (const [name, { setError }] of Object.entries(fields)) setError(wrong[name]);
+    const first = Object.keys(fields).find((name) => wrong[name]);
+    if (first) {
+      fields[first].control.focus();
+      return null;
+    }
+    return { description: description.trim(), amountCents, date, category, notes: notes.trim() };
+  }
+
+  let saving = false;
+  async function save(event) {
+    event.preventDefault();
+    if (saving) return;
+    const values = read();
+    if (!values) return;
+    saving = true;
+    try {
+      if (record) {
+        // Only what was changed, so that a change made meanwhile in another tab stays.
+        const patch = Object.fromEntries(Object.entries(values).filter(([name, value]) => value !== record[name]));
+        if (Object.keys(patch).length) await transactions.update(id, patch);
+      } else {
+        await transactions.create({ id, type, ...values });
+      }
+      close();
+      onsaved();
+      notify(record ? 'The change is saved.' : `The ${noun} is saved.`);
+    } catch (error) {
+      saving = false;
+      const known = error instanceof DataError && fields[error.field === 'amountCents' ? 'amount' : error.field];
+      if (known) {
+        known.setError(error.message);
+        known.control.focus();
+      } else {
+        console.error('AEVUM: a transaction could not be saved.', error);
+        notify(`Not saved. ${error.message}`, { error: true });
+      }
+    }
+  }
+
+  const { dialog, body, close } = openDialog({
+    title: `${record ? 'Edit' : 'Add'} ${noun}`,
+    onclose,
+    beforeClose: () => !isTouched() || confirm({
+      title: 'Close without saving?', text: 'What you have typed will be lost.', action: 'Close',
+    }),
+  });
+  body.append(el('form', { class: 'expenses-form', noValidate: true, onsubmit: save },
+    fields.description.node, fields.amount.node, fields.date.node, fields.category.node, hint, fields.notes.node,
+    el('div', { class: 'ui-actions expenses-form-actions' },
+      el('button', { type: 'submit', class: 'ui-button is-solid' }, record ? 'Save changes' : `Save ${noun}`),
+      // As the cross does, it asks before anything typed is lost.
+      button('Cancel', () => dialog.querySelector('.ui-close').click(), { kind: 'quiet' }))));
+  fields.description.control.focus();
+  return close;
+}
+
+/** One line of the ledger. It keeps its elements when the record changes, and the focus with them. */
+function createRow(id) {
+  const part = (name, tag = 'span') => el(tag, { class: `expenses-row-${name}` });
+  const parts = {
+    description: part('description', 'p'),
+    date: part('date', 'time'),
+    category: part('category'),
+    type: part('type'),
+    amount: part('amount', 'p'),
+    notes: part('notes', 'p'),
+  };
+  const edit = button('Edit', null, { kind: 'quiet', dataset: { action: 'edit' } });
+  const remove = button('Delete', null, { kind: 'quiet', dataset: { action: 'delete' } });
+  const node = el('li', { class: 'expenses-row', dataset: { id } },
+    parts.description,
+    el('p', { class: 'expenses-row-meta' }, parts.date, ' ', parts.type, ' ', parts.category),
+    parts.amount,
+    parts.notes,
+    el('div', { class: 'expenses-row-actions' }, edit, remove));
+  let shown = null;
+  return {
+    node,
+    fill(record) {
+      if (shown && JSON.stringify(shown) === JSON.stringify(record)) return;
+      shown = record;
+      const amount = signed(record);
+      parts.description.textContent = record.description;
+      parts.date.textContent = formatDate(record.date);
+      parts.date.dateTime = record.date;
+      parts.category.textContent = record.category;
+      parts.type.textContent = WORDS[record.type];
+      parts.amount.textContent = amount;
+      parts.notes.textContent = record.notes;
+      parts.notes.hidden = !record.notes;
+      node.dataset.type = record.type;
+      node.classList.toggle('is-long', amount.length > LONG_AMOUNT);
+      const name = `${record.description}, ${amount}, ${formatDate(record.date)}`;
+      edit.setAttribute('aria-label', `Edit ${name}`);
+      remove.setAttribute('aria-label', `Delete ${name}`);
+    },
+  };
+}
+
+/** Spent, earned and net, as a list of names and figures. */
+function createTotals(className, names) {
+  const figures = names.map(() => el('dd'));
+  const node = el('dl', { class: className },
+    names.map((name, i) => el('div', {}, el('dt', {}, name), figures[i])));
+  return {
+    node,
+    fill(records) {
+      const { spentCents, earnedCents, netCents } = totals(records);
+      const texts = [spentCents, earnedCents, netCents].map((cents) => formatMoney(cents));
+      figures.forEach((figure, i) => { figure.textContent = texts[i]; });
+      // One size for all three: the longest decides it.
+      node.style.setProperty('--longest', Math.max(...texts.map((text) => text.length)));
+    },
+  };
+}
+
+export function createSection({ body }) {
+  let all = null; // newest first, as the store gives them
+  let gone = false;
+  let closeForm = null;
+  const rows = new Map();
+
+  // ---------- The parts ----------
+
+  const open = (type, record) => {
+    closeForm = openForm({
+      type,
+      record,
+      onclose: () => { closeForm = null; },
+      onsaved: () => {
+        if (document.activeElement === document.body) heading.focus({ preventScroll: true });
+        refresh();
+      },
+    });
+  };
+
+  const summary = createTotals('expenses-totals', ['Total spent', 'Total earned', 'Net balance']);
+  const filtered = createTotals('expenses-filtered-totals', ['Filtered spent', 'Filtered earned', 'Filtered net']);
+  const count = el('p', { class: 'expenses-count', role: 'status' });
+  const heading = el('h2', { class: 'expenses-heading', tabIndex: -1 }, 'History');
+  const ledger = el('ul', { class: 'expenses-ledger', onclick: press });
+  const state = el('div', { class: 'expenses-state' });
+
+  const option = (value, label) => el('option', { value }, label);
+  const kind = field('Category', el('select', { onchange: filter },
+    option('all', 'All'), option('expense', 'All expenses'), option('income', 'All income'),
+    Object.entries(CATEGORIES).map(([type, names]) => el('optgroup', { label: type === 'expense' ? 'Expenses' : 'Income' },
+      names.map((name) => option(`${type}:${name}`, name === 'Other' ? `Other ${type === 'expense' ? 'expenses' : 'income'}` : name))))));
+  const day = () => input({ type: 'date', max: '9999-12-31', onchange: filter, onblur: checkDates });
+  const from = field('From', day());
+  const to = field('To', day());
+  const sort = field('Order', el('select', { onchange: filter },
+    option('newest', 'Newest first'), option('oldest', 'Oldest first')));
+  const clear = button('Clear filters', clearFilters, { kind: 'quiet', class: 'ui-button is-quiet expenses-clear' });
+  const filterBar = el('div', { class: 'expenses-filters', id: 'expenses-filters', role: 'group', 'aria-label': 'Filter and order' },
+    kind.node, from.node, to.node, sort.node, clear);
+  // Phones only: there the filters would push the ledger off the screen.
+  const toggle = button('Filter', () => unfold(toggle.getAttribute('aria-expanded') !== 'true'), {
+    kind: 'quiet', class: 'ui-button is-quiet expenses-toggle', 'aria-controls': 'expenses-filters',
+  });
+
+  const account = el('div', { class: 'expenses-account', hidden: true },
+    el('section', { 'aria-label': 'Totals' }, summary.node),
+    el('section', { class: 'expenses-history', 'aria-label': 'History' },
+      el('div', { class: 'expenses-history-head' }, heading, count, toggle),
+      filterBar, filtered.node, ledger, state));
+  const problem = el('div');
+  const root = el('div', { class: 'expenses' },
+    el('header', { class: 'expenses-head' },
+      el('h1', { class: 'expenses-title' }, 'EXPENSES'),
+      el('div', { class: 'ui-actions' },
+        button('ADD EXPENSE', () => open('expense'), { kind: 'solid' }),
+        button('ADD INCOME', () => open('income')))),
+    problem, account,
+    el('p', { class: 'expenses-aside' }, 'Journal results are not counted here.'));
+
+  // ---------- Filters ----------
+
+  function unfold(on) {
+    toggle.setAttribute('aria-expanded', String(on));
+    filterBar.classList.toggle('is-open', on);
+  }
+
+  function showFilters() {
+    kind.control.value = filters.kind;
+    from.control.value = filters.from;
+    to.control.value = filters.to;
+    sort.control.value = order;
+  }
+
+  // A year still being typed passes through 0002 and 0020; no date is taken from that.
+  const settled = ({ control }) => (control.value >= '1000' && isDate(control.value) ? control.value : '');
+
+  function checkDates() {
+    for (const one of [from, to]) {
+      const unfinished = one.control.validity.badInput || (one.control.value && !settled(one));
+      one.setError(unfinished ? 'Enter a whole date, or clear it.' : null);
+    }
+    const [first, last] = [settled(from), settled(to)];
+    const reversed = Boolean(first && last && first > last);
+    if (reversed) to.setError('This is before the first date, so no dates are applied.');
+    return reversed ? ['', ''] : [first, last];
+  }
+
+  function filter() {
+    const [first, last] = checkDates();
+    filters = { kind: kind.control.value, from: first, to: last };
+    order = sort.control.value;
+    render();
+  }
+
+  function clearFilters() {
+    filters = { ...NO_FILTERS };
+    showFilters();
+    checkDates();
+    render();
+    heading.focus({ preventScroll: true }); // the button that was pressed is gone
+  }
+
+  // ---------- The ledger ----------
+
+  /** Puts `records` in the list, moving only what is out of place. */
+  function arrange(records) {
+    const active = document.activeElement;
+    const row = ledger.contains(active) ? active.closest('.expenses-row') : null;
+    const wanted = new Set(records.map(({ id }) => id));
+    let neighbour = null; // who has the focus next, should its row go
+    if (row && !wanted.has(row.dataset.id)) {
+      for (const way of ['nextElementSibling', 'previousElementSibling']) {
+        let other = row[way];
+        while (other && !wanted.has(other.dataset.id)) other = other[way];
+        neighbour ??= other;
+      }
+    }
+    for (const node of [...ledger.children]) if (!wanted.has(node.dataset.id)) node.remove();
+    let place = ledger.firstElementChild;
+    for (const record of records) {
+      let line = rows.get(record.id);
+      if (!line) rows.set(record.id, line = createRow(record.id));
+      line.fill(record);
+      if (line.node === place) place = place.nextElementSibling;
+      else ledger.insertBefore(line.node, place);
+    }
+    // A moved element loses the focus even though it is still there.
+    if (row && document.activeElement !== active) {
+      const next = ledger.contains(active) ? active
+        : neighbour?.querySelector(`[data-action="${active.dataset.action}"]`);
+      (next ?? heading).focus({ preventScroll: !next || next === active });
+    }
+  }
+
+  function render() {
+    if (!all) return;
+    const isFiltered = Object.keys(NO_FILTERS).some((key) => filters[key] !== NO_FILTERS[key]);
+    const shown = isFiltered ? all.filter((record) => matches(record, filters)) : [...all];
+    if (order === 'oldest') shown.reverse();
+    const entries = `${all.length.toLocaleString('en-US')} ${all.length === 1 ? 'entry' : 'entries'}`;
+
+    summary.fill(all);
+    filtered.fill(shown);
+    filtered.node.hidden = !isFiltered || !shown.length;
+    const text = isFiltered ? `${shown.length.toLocaleString('en-US')} of ${entries} shown` : entries;
+    if (count.textContent !== text) count.textContent = text; // said aloud only when it is news
+    count.hidden = !all.length;
+    toggle.hidden = !all.length;
+    filterBar.hidden = !all.length;
+    clear.hidden = !isFiltered && !from.control.value && !to.control.value;
+
+    // One width for all the amounts, so that they stand under each other.
+    ledger.style.setProperty('--amount', `${shown.reduce((most, record) => Math.max(most, signed(record).length), 0)}ch`);
+    arrange(shown);
+    ledger.hidden = !shown.length;
+    if (shown.length) state.replaceChildren();
+    else if (all.length) state.replaceChildren(emptyState('Nothing matches these filters.', null, button('Show everything', clearFilters)));
+    else state.replaceChildren(emptyState('Nothing is written here yet.', 'Fees, subscriptions and payouts appear here once you add them.'));
+  }
+
+  async function press(event) {
+    const action = event.target.closest('[data-action]')?.dataset.action;
+    const id = event.target.closest('.expenses-row')?.dataset.id;
+    const record = action && all.find((one) => one.id === id);
+    if (!record) return;
+    if (action === 'edit') {
+      open(record.type, record);
+      return;
+    }
+    const sure = await confirm({
+      title: `Delete this ${WORDS[record.type].toLowerCase()}?`,
+      text: `“${record.description}”, ${signed(record)}, ${formatDate(record.date)}. This cannot be undone.`,
+    });
+    if (!sure) return;
+    try {
+      await transactions.remove(id);
+      notify(`The ${WORDS[record.type].toLowerCase()} is deleted.`);
+      refresh();
+    } catch (error) {
+      console.error('AEVUM: a transaction could not be deleted.', error);
+      notify(`Not deleted. ${error.message}`, { error: true });
+    }
+  }
+
+  // ---------- Loading ----------
+
+  let reading = false;
+  let again = false;
+  // Changes that arrive during a reading are caught by one more, not by one each.
+  async function refresh() {
+    if (reading) {
+      again = true;
+      return;
+    }
+    reading = true;
+    const slow = setTimeout(() => !all && !gone && problem.replaceChildren(loading()), PATIENCE);
+    try {
+      do {
+        again = false;
+        const list = await transactions.list();
+        if (gone) return;
+        all = list;
+        const known = new Set(all.map(({ id }) => id));
+        for (const id of rows.keys()) if (!known.has(id)) rows.delete(id);
+        problem.replaceChildren();
+        account.hidden = false;
+        render();
+      } while (again);
+    } catch (error) {
+      if (gone) return;
+      if (all) {
+        console.error('AEVUM: the transactions could not be read again.', error);
+        notify('The list could not be brought up to date.', { error: true });
+      } else {
+        problem.replaceChildren(errorState(error, () => {
+          problem.replaceChildren();
+          refresh();
+        }));
+      }
+    } finally {
+      clearTimeout(slow);
+      reading = false;
+    }
+  }
+
+  showFilters();
+  unfold(Object.values(filters).some((value) => value && value !== 'all'));
+  root.style.visibility = 'hidden'; // rather than a moment of bare text
+  useStyles('expenses').then(() => { root.style.visibility = ''; });
+  body.append(root);
+  const unsubscribe = subscribe(({ store }) => store === 'transactions' && refresh());
+  refresh();
+
+  return {
+    destroy() {
+      gone = true;
+      unsubscribe();
+      closeForm?.();
+      rows.clear();
+    },
+  };
+}

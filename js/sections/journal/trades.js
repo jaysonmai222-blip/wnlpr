@@ -1,0 +1,381 @@
+// The day's trades: a line each, which opens in place into its form. Everything written saves itself.
+
+import { trades, subscribe } from '../../data/store.js';
+import { TRADE, clean } from '../../data/schema.js';
+import { editMoney, formatMoney, parseMoney } from '../../data/money.js';
+import { suggestR } from '../../data/results.js';
+import { button, confirm, el, errorState, field, input, notify, select, textarea, useStyles } from '../../ui.js';
+import { createAutosave } from './autosave.js';
+import { createGallery } from './gallery.js';
+import { createTagPicker } from './tags.js';
+
+useStyles('trades');
+
+const SESSIONS = ['Asia', 'London', 'New York AM', 'New York PM'];
+const DIRECTIONS = [['', 'Not set'], ['long', 'Long'], ['short', 'Short']];
+const DIRECTION = new Map([['long', 'Long'], ['short', 'Short']]);
+
+let made = 0;
+
+const inR = (r) => `${String(r).replace('-', '−')}R`;
+// Checked as it is typed by the store's own rules, so one bad number never holds up the rest.
+const checked = (key) => (text) => clean(TRADE, { [key]: text })[key];
+
+/** One trade. list gives { sessionsId, onRemove(row) }. */
+function createRow(record, { sessionsId, onRemove }) {
+  const { id, journalId } = record;
+  let known = record; // as last stored
+  let number = 0;
+  let panel = null; // made when first opened, and kept, so nothing typed is lost by closing
+  let form = null;
+  let gone = false;
+
+  const part = (name) => el('span', { class: `trade-${name}` });
+  const parts = Object.fromEntries(['number', 'instrument', 'direction', 'session', 'setup', 'r', 'pnl'].map((name) => [name, part(name)]));
+  const holder = el('div', { class: 'trade-panel', id: `trade-panel-${++made}`, hidden: true });
+  const toggle = el('button', {
+    type: 'button', class: 'trade-toggle', 'aria-expanded': 'false', 'aria-controls': holder.id,
+    onclick: () => setOpen(holder.hidden),
+  });
+  // On a phone the session and the setup share a line. The spaces are for screen readers.
+  const more = el('span', { class: 'trade-more' }, parts.session, ' ', parts.setup);
+  for (const span of [parts.number, parts.instrument, parts.direction, more, parts.r, parts.pnl]) toggle.append(span, ' ');
+  toggle.append(el('span', { class: 'trade-sign', 'aria-hidden': 'true' }));
+  const node = el('li', { class: 'trade-row' }, el('h3', { class: 'trade-heading' }, toggle), holder);
+
+  function render() {
+    const { instrument, direction, session, setup, r, pnlCents } = known;
+    parts.number.textContent = `${number}`;
+    parts.instrument.textContent = instrument || 'Untitled';
+    parts.instrument.classList.toggle('is-blank', !instrument);
+    parts.direction.textContent = DIRECTION.get(direction) ?? '';
+    parts.session.textContent = session;
+    parts.setup.textContent = setup;
+    parts.r.textContent = r && inR(r);
+    const status = pnlCents === null ? 'blank' : ['loss', 'flat', 'gain'][Math.sign(pnlCents) + 1];
+    parts.pnl.className = `trade-pnl is-${status}`;
+    parts.pnl.textContent = pnlCents === null ? 'Not recorded' : formatMoney(pnlCents, { sign: true });
+    node.classList.toggle('is-wrong', Boolean(form?.invalid));
+    toggle.title = form?.invalid ? 'Something in this trade could not be saved' : '';
+  }
+
+  function setOpen(open) {
+    if (open && !panel) panel = createPanel();
+    holder.hidden = !open;
+    node.classList.toggle('is-open', open);
+    toggle.setAttribute('aria-expanded', String(open));
+    if (!open) form?.flush();
+    render();
+  }
+
+  // A newer record, from a save here or from another tab.
+  function take(next) {
+    if (next.updatedAt < known.updatedAt) return;
+    known = next;
+    panel?.sync();
+    render();
+  }
+
+  function createPanel() {
+    const fields = new Map(); // key -> { control, parse, text, base }; base is the text last known to be stored
+    let tagsWaiting = null;
+
+    const state = el('p', { class: 'trade-state', role: 'status' });
+    const retry = button('Try again', () => form.flush(), { kind: 'quiet', hidden: true });
+
+    form = createAutosave({
+      async save(patch) {
+        if (gone) return; // deleted while this was waiting
+        const stored = await trades.update(id, patch);
+        for (const key of Object.keys(patch)) {
+          const entry = fields.get(key);
+          if (entry && holds(entry, patch[key])) entry.base = entry.control.value;
+        }
+        if (patch.tags && patch.tags === tagsWaiting) tagsWaiting = null;
+        take(stored);
+      },
+      onState(name, error) {
+        const words = {
+          waiting: '', saving: 'Saving', error: `Not saved. ${error?.message ?? ''}`,
+          saved: form?.invalid ? 'Saved, except what is marked' : 'Saved',
+        };
+        state.textContent = words[name];
+        state.classList.toggle('is-error', name === 'error');
+        retry.hidden = name !== 'error';
+        render();
+      },
+    });
+
+    function holds({ control, parse }, value) {
+      try {
+        return parse(control.value) === value;
+      } catch {
+        return false;
+      }
+    }
+
+    function write(entry, key) {
+      const text = entry.text(known[key]);
+      if (entry.control.value !== text) entry.control.value = text;
+      entry.base = entry.control.value;
+    }
+
+    function add(key, label, control, { parse = checked(key), text = String, ...options } = {}) {
+      const made = field(label, control, options);
+      const entry = { control, parse, text, base: '' };
+      fields.set(key, entry);
+      write(entry, key);
+      form.bind(made, key, { parse });
+      control.addEventListener('blur', () => {
+        // Changed elsewhere while the cursor was in it, but never typed in.
+        if (control.value === entry.base) write(entry, key);
+        render();
+      });
+      return made;
+    }
+
+    const number_ = (key, label) => add(key, label, input({ inputMode: 'decimal' }));
+    const words = (key, label, props, options) => add(key, label, textarea(props), options);
+
+    const direction = add('direction', 'Direction', select(DIRECTIONS));
+    const pnl = add('pnlCents', 'Realized P&L', input({ placeholder: 'Not recorded' }), // phones' number pads have no minus
+      { parse: parseMoney, text: editMoney, hint: '$0 is a break-even' });
+    const r = add('r', 'R multiple', input({}));
+
+    const suggestion = el('span', {});
+    const use = button('Use', () => {
+      r.control.value = suggestion.dataset.r;
+      r.control.dispatchEvent(new Event('input', { bubbles: true }));
+      r.control.focus();
+    }, { kind: 'quiet', 'aria-label': 'Use the R worked out from prices' });
+    const suggested = el('p', { class: 'trade-suggested' }, suggestion, use);
+    r.node.append(suggested);
+
+    function suggest() {
+      const typed = (key) => fields.get(key).control.value;
+      const worked = typed('r').trim() ? null : suggestR({
+        direction: direction.control.value, entry: typed('entry'), stop: typed('stop'), exit: typed('exit'),
+      });
+      suggested.hidden = worked === null;
+      if (worked === null) return;
+      suggestion.dataset.r = worked;
+      suggestion.textContent = `Worked out from prices: ${inR(worked)}`;
+    }
+
+    const picker = createTagPicker({
+      value: known.tags,
+      onchange(tags) {
+        tagsWaiting = tags;
+        form.set('tags', tags);
+      },
+    });
+    const gallery = createGallery({ journalId, tradeId: id, title: 'Screenshots' });
+
+    const group = (name, className, ...children) => {
+      const title = el('h4', { class: 'trade-group-title', id: `${holder.id}-${name.split(' ')[0]}` }, name);
+      return el('div', { class: 'trade-group', role: 'group', 'aria-labelledby': title.id }, title,
+        el('div', { class: className }, children));
+    };
+
+    const hypothetical = words('hypothetical', 'Hypothetical', { rows: 2 }, {
+      hint: 'What might have been. It never changes the realized P&L: a break-even exit stays break-even, wherever price went later.',
+    });
+    hypothetical.node.classList.add('trade-hypothetical');
+
+    holder.append(
+      group('Trade', 'trade-short',
+        add('instrument', 'Instrument', input({ maxLength: 200 })).node,
+        direction.node,
+        add('session', 'Session', input({ maxLength: 200, list: sessionsId })).node,
+        number_('size', 'Position size').node),
+      group('Prices', 'trade-short',
+        number_('entry', 'Entry').node, number_('stop', 'Stop loss').node,
+        number_('target', 'Take profit').node, number_('exit', 'Exit').node),
+      group('Result', 'trade-short', pnl.node, r.node, hypothetical.node),
+      group('Execution', 'trade-long',
+        words('setup', 'Setup').node, words('trigger', 'Entry trigger').node,
+        words('confluences', 'Confluences').node, words('management', 'Management').node,
+        words('quality', 'Execution quality').node, words('mistakes', 'Mistakes').node),
+      group('Notes and tags', 'trade-notes', words('notes', 'Notes', { rows: 4 }).node,
+        el('div', { class: 'ui-field' }, el('span', { class: 'ui-label', 'aria-hidden': 'true' }, 'Tags'), picker.node)),
+      group('Screenshots', 'trade-pictures', gallery.node),
+      el('div', { class: 'trade-foot' }, state, retry, button('Delete trade', remove, { kind: 'danger' })),
+    );
+    holder.addEventListener('input', suggest);
+    holder.addEventListener('change', suggest);
+    suggest();
+
+    return {
+      focus: () => fields.get('instrument').control.focus(),
+      sync() {
+        for (const [key, entry] of fields) {
+          // Not where someone is writing, nor over something not stored yet.
+          if (document.activeElement !== entry.control && entry.control.value === entry.base) write(entry, key);
+        }
+        if (!tagsWaiting) picker.set(known.tags);
+        suggest();
+      },
+      pending: () => form.pending,
+      async flush() {
+        const [stored] = await Promise.all([form.flush(), gallery.idle()]);
+        return stored;
+      },
+      destroy() {
+        form.destroy();
+        picker.destroy();
+        gallery.destroy();
+      },
+    };
+  }
+
+  async function remove() {
+    const sure = await confirm({
+      title: `Delete trade ${number}?`,
+      text: 'Its notes and screenshots are deleted with it. This cannot be undone.',
+      action: 'Delete trade',
+    });
+    if (!sure || gone) return;
+    gone = true; // from here on nothing waiting is saved
+    try {
+      await trades.remove(id);
+      onRemove(id);
+    } catch (error) {
+      gone = false;
+      notify(error.message, { error: true });
+    }
+  }
+
+  return {
+    id,
+    node,
+    toggle,
+    take,
+    setNumber(next) {
+      number = next;
+      render();
+    },
+    open() {
+      setOpen(true);
+      panel.focus();
+    },
+    pending: () => panel?.pending() ?? false,
+    flush: async () => panel?.flush() ?? true,
+    /** removed: the trade no longer exists, so what is still waiting has nowhere to go. */
+    destroy({ removed = false } = {}) {
+      if (removed) gone = true;
+      panel?.destroy();
+    },
+  };
+}
+
+export function createTrades({ journalId, onCount = () => {} }) {
+  const rows = new Map();
+  const forgotten = new Set(); // deleted here; an older reading may still hold them
+  let gone = false;
+  let adding = false;
+  let count = null;
+
+  const sessions = el('datalist', { id: `trade-sessions-${++made}` }, SESSIONS.map((value) => el('option', { value })));
+  const list = el('ol', { class: 'trade-list' });
+  const none = el('p', { class: 'trade-none', hidden: true }, 'No trades recorded.');
+  const trouble = el('div', { hidden: true });
+  const addButton = button('Add trade', add);
+  const node = el('div', { class: 'trade-day' }, trouble, none, list, el('div', { class: 'trade-add' }, addButton), sessions);
+
+  function apply(found) {
+    const current = found.filter((record) => !forgotten.has(record.id));
+    const ids = new Set(current.map((record) => record.id));
+    for (const [id, row] of rows) {
+      if (ids.has(id)) continue;
+      row.destroy({ removed: true });
+      row.node.remove();
+      rows.delete(id);
+    }
+    current.forEach((record, i) => {
+      if (rows.has(record.id)) rows.get(record.id).take(record);
+      else rows.set(record.id, createRow(record, { sessionsId: sessions.id, onRemove }));
+      const row = rows.get(record.id);
+      row.setNumber(i + 1);
+      // Only moved when out of place: moving a field being typed in would take its focus.
+      if (list.children[i] !== row.node) list.insertBefore(row.node, list.children[i] ?? null);
+    });
+    none.hidden = current.length > 0;
+    list.hidden = current.length === 0;
+    if (count !== current.length) {
+      count = current.length;
+      onCount(count);
+    }
+  }
+
+  let reading = null;
+  let again = false;
+  function refresh() {
+    again = true;
+    reading ??= (async () => {
+      try {
+        while (again && !gone) {
+          again = false;
+          const found = await trades.list(journalId);
+          if (!gone && !again) apply(found);
+        }
+      } finally {
+        reading = null;
+      }
+    })();
+    return reading;
+  }
+
+  async function load() {
+    try {
+      await refresh();
+      trouble.hidden = true;
+    } catch (error) {
+      if (gone) return;
+      trouble.replaceChildren(errorState(error, load));
+      trouble.hidden = false;
+    }
+  }
+
+  async function add() {
+    if (adding) return; // a double press is one trade
+    adding = true;
+    addButton.setAttribute('aria-disabled', 'true');
+    try {
+      const { id } = await trades.create(journalId);
+      await refresh();
+      if (!gone) rows.get(id)?.open();
+    } catch (error) {
+      notify(error.message, { error: true });
+    } finally {
+      adding = false;
+      addButton.removeAttribute('aria-disabled');
+    }
+  }
+
+  function onRemove(id) {
+    if (gone) return;
+    const order = [...list.children];
+    const at = order.indexOf(rows.get(id)?.node);
+    const near = order[at + 1] ?? order[at - 1];
+    forgotten.add(id);
+    (near?.querySelector('.trade-toggle') ?? addButton).focus();
+    load();
+  }
+
+  const stop = subscribe((change) => {
+    if (change.store === 'trades' && (!change.journalId || change.journalId === journalId)) load();
+  });
+  load();
+
+  return {
+    node,
+    /** Whether anything typed in an open trade is not stored yet. */
+    pending: () => [...rows.values()].some((row) => row.pending()),
+    flush: async () => (await Promise.all([...rows.values()].map((row) => row.flush()))).every(Boolean),
+    destroy() {
+      gone = true;
+      stop();
+      for (const row of rows.values()) row.destroy();
+    },
+  };
+}
