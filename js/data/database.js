@@ -5,6 +5,10 @@ import { EVERYTHING, MIGRATIONS } from './schema.js';
 import { account, databaseOf, isVisitor, onAccount } from './whose.js';
 
 export const OUTBOX = 'outbox'; // what the account has not been told yet: { key: [store, id], mark }
+export const BASES = 'bases'; // beside it, for a record that was changed: { key, data }, as the account last had it
+
+/** A record without an image's bytes, which travel apart from it and never change. */
+export const bare = ({ bytes, ...record }) => record;
 
 const unavailable = (cause) => new DataError('unavailable',
   'This browser is not letting Aevum keep records. Private windows and blocked site data can cause this.',
@@ -146,6 +150,16 @@ export const read = (names, work) => run('readonly', names, work);
 function noting(store) {
   const seen = new Map();
   const note = (name, key) => store(OUTBOX).put({ key: [name, key], mark: crypto.getRandomValues(new Uint32Array(2)).join() });
+  // Before the first change since it was last the same as in the account. Asked for ahead of the change
+  // itself, and requests are answered in turn, so this is the record as it was. If it cannot be kept,
+  // the transaction fails as a whole. A deletion needs none: it is never merged with anything.
+  const remember = (name, real, key) => {
+    const known = store(OUTBOX).getKey([name, key]);
+    const before = real.get(key);
+    before.onsuccess = () => {
+      if (known.result === undefined && before.result) store(BASES).put({ key: [name, key], data: bare(before.result) });
+    };
+  };
   return (name) => {
     if (!seen.has(name)) {
       const real = store(name);
@@ -156,7 +170,11 @@ function noting(store) {
         getKey: (key) => real.getKey(key),
         index: (key) => real.index(key),
         add: (record) => { note(name, idOf(record)); return real.add(record); },
-        put: (record) => { note(name, idOf(record)); return real.put(record); },
+        put: (record) => {
+          remember(name, real, idOf(record));
+          note(name, idOf(record));
+          return real.put(record);
+        },
         delete: (key) => { note(name, key); return real.delete(key); },
       });
     }
@@ -168,7 +186,7 @@ export const write = async (names, work) => {
   if (isVisitor()) throw new DataError('signed-out', 'Sign in to save your data.');
   askToStay();
   if (!account) return run('readwrite', names, work);
-  return run('readwrite', [...names, OUTBOX], (store, changed) => work(noting(store), changed));
+  return run('readwrite', [...names, OUTBOX, BASES], (store, changed) => work(noting(store), changed));
 };
 
 /** For what comes from the account, and must not be sent back to it. */

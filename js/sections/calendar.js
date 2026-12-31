@@ -33,6 +33,7 @@ const PERIODS = {
 const ring = () => drawing('calendar-ring', 'path', { d: RING }, '0 0 40 40');
 const lastDay = (month) => monthGrid(month).flat().findLast((day) => day.inMonth).date;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const withoutPnl = (n) => (n ? `${plural(n, 'trade')} without P&L` : '');
 const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
 
 function percent(rate) {
@@ -81,7 +82,8 @@ function createFigures(names) {
     node: el('dl', { class: 'calendar-figures' }, names.map((name) => all[name].node)),
     set(sum) {
       const left = sum.unrecordedDays;
-      setMoney(all.pnl, sum.pnlCents, left ? `${plural(left, 'journal')} without P&L left out` : '');
+      setMoney(all.pnl, sum.pnlCents, [left && `${plural(left, 'journal')} without P&L left out`,
+        withoutPnl(sum.unrecordedTrades)].filter(Boolean).join(', '));
       all.rate.set(percent(sum.winRate), { small: decided(sum) });
       all.trades.set(String(sum.tradeCount));
       all.winning.set(String(sum.winningDays));
@@ -106,7 +108,7 @@ function createDay(date, onclick) {
   return {
     node,
     set(journal, isToday) {
-      const { pnlCents = null, status = 'none', tradeCount = 0 } = journal?.result ?? {};
+      const { pnlCents = null, status = 'none', tradeCount = 0, unrecorded = 0 } = journal?.result ?? {};
       node.dataset.status = status; // 'none' is a day without a journal
       const amount = formatMoney(pnlCents, { sign: true });
       setText(full, amount);
@@ -115,6 +117,7 @@ function createDay(date, onclick) {
       count.replaceChildren(...(tradeCount ? [
         el('span', { class: 'calendar-full' }, plural(tradeCount, 'trade')),
         el('span', { class: 'calendar-short' }, `×${tradeCount}`),
+        ...(unrecorded ? [el('span', { class: 'calendar-open' })] : []),
       ] : []));
       const said = {
         none: 'no journal',
@@ -123,7 +126,7 @@ function createDay(date, onclick) {
         win: `gain, ${amount}`,
         loss: `loss, ${amount}`,
       }[status];
-      const label = [formatDate(date, 'long'), said, tradeCount && plural(tradeCount, 'trade')];
+      const label = [formatDate(date, 'long'), said, tradeCount && plural(tradeCount, 'trade'), withoutPnl(unrecorded)];
       node.setAttribute('aria-label', label.filter(Boolean).join(', '));
       if (isToday === node.hasAttribute('aria-current')) return;
       if (isToday) {
@@ -141,7 +144,7 @@ function createLegend() {
   const item = (mark, text) => el('li', {}, el('span', { class: `calendar-key is-${mark}` }, mark === 'today' && ring()), text);
   return el('ul', { class: 'calendar-legend', 'aria-label': 'What the marks mean' },
     item('win', '+ above zero'), item('loss', '− below zero'), item('flat', 'Zero, or nothing recorded'),
-    item('unrecorded', 'Journal, P&L not recorded'), item('today', 'Today'),
+    item('unrecorded', 'Journal, P&L not recorded'), item('open', 'Trades without P&L'), item('today', 'Today'),
     el('li', { class: 'calendar-short' }, '×2 number of trades'));
 }
 

@@ -172,6 +172,11 @@ async function same(...pages) {
   return first;
 }
 
+/** How many bases are left at each device: none, once all is sent. */
+const leftOver = (...pages) => Promise.all(pages.map((page) => page.evaluate(() => (
+  database.read(['bases'], (store) => database.ask(store('bases').count()))))));
+const wordsOfPage = (page) => (page ?? []).map(({ text, image }) => text ?? `[${image}]`).join('\n');
+
 const signUp = (page, email) => page.evaluate(([e, p]) => session.signUp(e, p), [email, PASSWORD]);
 const signIn = (page, email) => page.evaluate(([e, p]) => session.signIn(e, p), [email, PASSWORD]);
 
@@ -624,6 +629,333 @@ const tests = {
     assert.match(trade.management, /managed by A/);
     assert.match(trade.management, /managed by B/);
     assert.deepEqual([trade.setup, trade.r], ['A only', '2']);
+  },
+
+  async 'a change to one part of a record survives an unrelated change on a device that is behind'() {
+    const { a, b } = await pair();
+    const ids = await a.evaluate(async () => {
+      const day = await journals.create({ date: '2026-12-10', pnlCents: 10000 });
+      const trade = await trades.create(day.id, { instrument: 'NQ', exit: '100', pnlCents: 10000, notes: 'n', tags: ['AMD', 'OTE'] });
+      const image = await images.add({ journalId: day.id, tradeId: trade.id, kind: 'entry', file: await picture() });
+      const test = await backtestBook.journals.create({});
+      const tested = await backtestBook.trades.create(test.id, { exit: '100', pnlCents: 10000 });
+      const payment = await transactions.create({ type: 'expense', amountCents: 5000, date: '2026-12-10', category: 'Resets' });
+      return { day: day.id, trade: trade.id, image: image.id, test: test.id, tested: tested.id, payment: payment.id };
+    });
+    await sync(a, b);
+    await offline(b);
+    await a.evaluate(async (d) => {
+      await journals.update(d.day, { pnlCents: -25000, tags: ['MMXM'], premarket: { bias: 'down' } });
+      await trades.update(d.trade, { exit: '200', pnlCents: -25000, tags: ['AMD'] });
+      await images.update(d.image, { caption: 'corrected' });
+      await backtestBook.trades.update(d.tested, { exit: '200', pnlCents: -25000 });
+      await transactions.update(d.payment, { amountCents: 9900, type: 'income', category: 'Refunds' });
+    }, ids);
+    await sync(a);
+    // Later by the clock, and on the old figures. Twice, since only the first change knows the account's version.
+    await b.evaluate(async (d) => {
+      for (const text of ['only', 'only a note']) {
+        await journals.update(d.day, { missed: text, premarket: { draw: 'highs' } });
+        await trades.update(d.trade, { notes: `n, ${text}` });
+        await images.update(d.image, { kind: 'exit' });
+        await backtestBook.trades.update(d.tested, { notes: text });
+        await transactions.update(d.payment, { notes: text });
+      }
+    }, ids);
+    await offline(b, false);
+    await sync(b, a);
+    const all = await same(a, b);
+    const [day] = all.journals;
+    assert.deepEqual([day.pnlCents, day.missed, day.tags, day.premarket.bias, day.premarket.draw, day.page ?? null],
+      [-25000, 'only a note', ['MMXM'], 'down', 'highs', null]);
+    const [trade] = all.trades;
+    assert.deepEqual([trade.exit, trade.pnlCents, trade.notes, trade.tags], ['200', -25000, 'n, only a note', ['AMD']]);
+    assert.deepEqual([all.images[0].caption, all.images[0].kind], ['corrected', 'exit']);
+    const [tested] = all.backtestTrades;
+    assert.deepEqual([tested.exit, tested.pnlCents, tested.notes], ['200', -25000, 'only a note']);
+    const [payment] = all.transactions;
+    assert.deepEqual([payment.amountCents, payment.type, payment.category, payment.notes], [9900, 'income', 'Refunds', 'only a note']);
+    assert.deepEqual(await leftOver(a, b), [0, 0]);
+  },
+
+  async 'settings are put together by field too'() {
+    const { a, b } = await pair();
+    // There is only one setting so far; another is added as a later version would.
+    const put = (page, change) => page.evaluate((what) => database.write(['settings'], async (store) => {
+      const now = await database.ask(store('settings').get('trading')) ?? { id: 'trading', createdAt: 1, updatedAt: 1, startingBalanceCents: null, other: null };
+      await database.ask(store('settings').put({ ...now, ...what, updatedAt: Math.max(Date.now(), now.updatedAt + 1) }));
+    }), change);
+    await put(a, { startingBalanceCents: 100 });
+    await sync(a, b);
+    await put(a, { startingBalanceCents: 200 });
+    await put(b, { other: 'b' });
+    await sync(a, b, a);
+    const { settings: [one] } = await same(a, b);
+    assert.deepEqual([one.startingBalanceCents, one.other], [200, 'b']);
+  },
+
+  async 'the same figure changed on two devices: the later counts and the other is written down'() {
+    const { a, b } = await pair();
+    const ids = await a.evaluate(async () => {
+      const day = await journals.create({ date: '2026-12-10', pnlCents: 100 });
+      const trade = await trades.create(day.id, { direction: 'long', exit: '1', pnlCents: 100, notes: 'first\nsecond\nthird' });
+      const payment = await transactions.create({ type: 'expense', amountCents: 100, date: '2026-12-10', category: 'Resets' });
+      return { day: day.id, trade: trade.id, payment: payment.id };
+    });
+    await sync(a, b);
+    const change = (page, who, cents) => page.evaluate(async ([d, name, amount]) => {
+      await journals.update(d.day, { pnlCents: amount });
+      await trades.update(d.trade, {
+        exit: String(amount), pnlCents: amount, direction: name === 'A' ? 'short' : '',
+        notes: name === 'A' ? 'first by A\nsecond' : 'first by B\nsecond\nthird',
+      });
+      await transactions.update(d.payment, { amountCents: amount, notes: `by ${name}`, category: name === 'A' ? 'Other' : 'Equipment' });
+    }, [ids, who, cents]);
+    await change(a, 'A', 20000);
+    await change(b, 'B', 2000);
+    await sync(a, b, a);
+    const all = await same(a, b);
+    const [trade] = all.trades;
+    assert.deepEqual([trade.exit, trade.pnlCents, trade.direction], ['2000', 2000, '']);
+    assert.deepEqual(trade.notes.split('\n'), ['first by B', 'first by A', 'second', 'Exit also entered: 20000', 'P&L also entered: +$200.00']);
+    assert.equal(all.journals[0].pnlCents, 2000);
+    assert.deepEqual(all.journals[0].page, [{ text: 'P&L also entered: +$200.00' }]);
+    const [payment] = all.transactions;
+    assert.deepEqual([payment.amountCents, payment.category, payment.notes], [2000, 'Equipment', 'by B\nby A\nAmount also entered: $200.00']);
+  },
+
+  async 'what is taken off a page on one device stays off, and lines written on at both stay'() {
+    const { a, b } = await pair();
+    const day = await a.evaluate(async () => {
+      const { id } = await journals.create({ date: '2026-12-10' });
+      const made = [];
+      for (const ink of ['red', 'blue', 'gold']) made.push((await images.add({ journalId: id, kind: 'page', file: await picture(ink) })).id);
+      const [x, y, z] = made;
+      await journals.update(id, { page: [{ text: 'one\ntwo\nthree\nfour' }, { image: x }, { text: 'five' }, { image: y }, { image: z }] });
+      return { id, x, y, z };
+    });
+    await sync(a, b);
+    await offline(b);
+    await a.evaluate(async ({ id, x, y, z }) => { // a line and an image gone, a line changed, one added
+      await journals.update(id, { page: [{ text: 'one\nthree by A\nfour' }, { text: 'five\nsix' }, { image: y }] });
+      await images.remove(x);
+      await images.remove(z);
+    }, day);
+    await sync(a);
+    await b.evaluate(async ({ id, x, y, z }) => { // the last image, which is no more, is put elsewhere
+      await journals.update(id, { page: [{ text: 'one by B\ntwo\nthree by B\nfour' }, { image: z }, { image: x }, { text: 'five' }, { image: y }, { text: 'end' }] });
+    }, day);
+    await offline(b, false);
+    await sync(b, a);
+    const all = await same(a, b);
+    assert.deepEqual((await dayOf(a, '2026-12-10')).words.split('\n'),
+      ['one by B', 'three by A', 'three by B', 'four', 'five', 'six', `[${day.y}]`, 'end']);
+    assert.deepEqual(all.images.map(({ id }) => id), [day.y]);
+
+    // Removed here while the other device writes a caption: it is wanted, and has its place again.
+    await offline(b);
+    await a.evaluate(async ({ id, y }) => {
+      await journals.update(id, { page: [{ text: 'short' }] });
+      await images.remove(y);
+    }, day);
+    await b.evaluate(({ y }) => images.update(y, { caption: 'wanted' }), day);
+    await write(b, day.id, 'last');
+    await sync(a);
+    await offline(b, false);
+    await sync(b, a);
+    assert.equal((await same(a, b)).images.length, 1);
+    assert.deepEqual((await dayOf(b, '2026-12-10')).words.split('\n'), ['short', `[${day.y}]`, 'last']);
+  },
+
+  async 'changes made while others are on their way, or whose answer is lost, know what they began from'() {
+    const { a, b } = await pair();
+    const id = await a.evaluate(async () => (await transactions.create({ type: 'expense', amountCents: 1, date: '2026-12-10', category: 'Other' })).id);
+    await sync(a, b);
+    const change = (page, patch) => page.evaluate(([which, what]) => transactions.update(which, what), [id, patch]);
+    for (const isLost of [false, true]) {
+      const [first, second] = isLost ? [30, 40] : [10, 20];
+      await change(a, { amountCents: first });
+      let release;
+      let reached;
+      const held = new Promise((resolve) => { release = resolve; });
+      const there = new Promise((resolve) => { reached = resolve; });
+      await a.context().route('**/rpc/push_records', async (route) => {
+        const response = await route.fetch();
+        reached();
+        await held;
+        await (isLost ? route.abort() : route.fulfill({ response }));
+      }, { times: 1 });
+      await a.evaluate(() => { window.pushing = syncing.sync(); });
+      await there;
+      await change(a, { notes: `during ${first}` });
+      await change(a, { description: `during ${first}` });
+      await sync(b);
+      await change(b, isLost ? { category: 'Equipment' } : { amountCents: second }); // knowing of the first
+      await sync(b);
+      await offline(a, isLost);
+      release();
+      await a.evaluate(() => window.pushing);
+      await change(a, { date: isLost ? '2026-12-12' : '2026-12-11' });
+      await offline(a, false);
+      await sync(a, b);
+      const { transactions: [got] } = await same(a, b);
+      assert.deepEqual([got.amountCents, got.category, got.notes, got.description, got.date],
+        isLost ? [30, 'Equipment', 'during 30', 'during 30', '2026-12-12'] : [20, 'Other', 'during 10', 'during 10', '2026-12-11']);
+    }
+    assert.deepEqual(await leftOver(a, b), [0, 0]);
+  },
+
+  async 'what was waiting from before there were bases is put together as it was then'() {
+    const { a, b } = await pair();
+    const ids = await a.evaluate(async () => {
+      const { id } = await journals.create({ date: '2026-12-10' });
+      const trade = await trades.create(id, { exit: '1' });
+      const payment = await transactions.create({ type: 'expense', amountCents: 1, date: '2026-12-10', category: 'Other' });
+      return { trade: trade.id, payment: payment.id };
+    });
+    await sync(a, b);
+    await a.evaluate(async (d) => { await trades.update(d.trade, { exit: '2', setup: 'A' }); await transactions.update(d.payment, { amountCents: 2 }); }, ids);
+    await offline(b);
+    await b.evaluate(async (d) => { await trades.update(d.trade, { trigger: 'B' }); await transactions.update(d.payment, { notes: 'B' }); }, ids);
+    await b.evaluate(() => database.writeQuietly(['bases'], (store) => database.ask(store('bases').clear())));
+    await sync(a);
+    await offline(b, false);
+    await sync(b, a);
+    const all = await same(a, b);
+    assert.deepEqual([all.trades[0].exit, all.trades[0].setup, all.trades[0].trigger], ['1', 'A', 'B']);
+    assert.deepEqual([all.transactions[0].amountCents, all.transactions[0].notes], [1, 'B']);
+    assert.deepEqual(await leftOver(a, b), [0, 0]);
+  },
+
+  async 'two devices that change anything in any order end the same, and nothing one of them did is lost'() {
+    const { a, b } = await pair();
+    let state = Number(process.env.SEED ?? 20261210);
+    const random = (most) => { // mulberry32
+      state = (state + 0x6D2B79F5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) % most;
+    };
+    const pick = (list) => list[random(list.length)];
+    const ids = await a.evaluate(async () => {
+      const day = await journals.create({ date: '2026-12-10' });
+      await journals.update(day.id, { page: [{ text: Array.from({ length: 12 }, (_, i) => `line${i}`).join('\n') }] });
+      const trade = await trades.create(day.id, {});
+      const image = await images.add({ journalId: day.id, tradeId: trade.id, kind: 'entry', file: await picture() });
+      const payment = await transactions.create({ type: 'expense', amountCents: 1, date: '2026-12-10', category: 'Other' });
+      await settings.update({ startingBalanceCents: 1 });
+      return { journals: day.id, trades: trade.id, images: image.id, transactions: payment.id, settings: 'trading' };
+    });
+    await sync(a, b);
+    const FIELDS = {
+      journals: ['pnlCents', 'missed', 'hypothetical', 'tags'], images: ['caption'], settings: ['startingBalanceCents'],
+      trades: ['entry', 'exit', 'pnlCents', 'instrument', 'setup', 'notes', 'tags'], transactions: ['amountCents', 'description', 'notes'],
+    };
+    const texts = ['missed', 'hypothetical', 'setup', 'notes'];
+    let steps = 0;
+    let at = 0;
+    const extra = new Map(); // id of a trade, or of an image on the page -> its store; made and deleted along the way
+    let agreed = await same(a, b);
+    for (let round = 0; round < 25; round += 1) {
+      const did = [new Map(), new Map()]; // of each device: 'store field' -> value, and what became of lines
+      const fate = new Map(); // id -> what each device did to it last
+      const lines = [{ gone: new Set(), added: new Set() }, { gone: new Set(), added: new Set() }];
+      await Promise.all([offline(a), offline(b)]);
+      for (let i = 0, most = 4 + random(12); i < most; i += 1) {
+        const who = random(2);
+        const page = [a, b][who];
+        steps += 1;
+        at += 1;
+        if (!random(4)) { // a whole trade or image made, changed or deleted
+          const known = [...extra].filter(([id]) => (agreed.trades.some((each) => each.id === id) || agreed.images.some((each) => each.id === id)
+            || fate.get(id)?.[who]) && fate.get(id)?.[who] !== 'removed');
+          const [id, kind] = known.length && random(3) ? pick(known) : [null, pick(['trades', 'images'])];
+          const what = id ? pick(['changed', 'removed']) : 'made';
+          const which = await page.evaluate(async ([name, is, does, day, text]) => {
+            if (does === 'changed') return (await window[name].update(is, name === 'trades' ? { setup: text } : { caption: text })).id;
+            const { page: blocks } = await journals.get(day);
+            if (does === 'removed') {
+              if (name === 'images') await journals.update(day, { page: blocks.filter(({ image }) => image !== is) });
+              await window[name].remove(is);
+              return is;
+            }
+            const { id: made } = name === 'trades' ? await trades.create(day, {}) : await images.add({ journalId: day, kind: 'page', file: await picture() });
+            if (name === 'images') await journals.update(day, { page: [...blocks, { image: made }] });
+            return made;
+          }, [kind, id, what, ids.journals, `v${at}x`]);
+          extra.set(which, kind);
+          fate.set(which, Object.assign(fate.get(which) ?? [], { [who]: what }));
+          continue;
+        }
+        const store = pick(Object.keys(FIELDS));
+        if (store === 'journals' && random(3)) {
+          const [how, where, word] = [random(3), random(1000), `w${at}x`];
+          const { gone, added } = await page.evaluate(async ([id, way, place, text]) => {
+            const { page: blocks } = await journals.get(id);
+            const all = wordsOf({ page: blocks }).split('\n');
+            const i = place % all.length;
+            const isImage = all[i].startsWith('[');
+            const old = all.splice(i, way && !isImage ? 1 : 0, ...(way === 1 ? [] : [text]));
+            await journals.update(id, { page: all.map((line) => (line.startsWith('[') ? { image: line.slice(1, -1) } : { text: line })) });
+            return { gone: old, added: way === 1 ? [] : [text] };
+          }, [ids.journals, how, where, word]);
+          for (const line of gone) if (!lines[who].added.delete(line)) lines[who].gone.add(line);
+          for (const line of added) lines[who].added.add(line);
+          continue;
+        }
+        const field = pick(FIELDS[store]);
+        const value = /Cents$/.test(field) ? at + 1000 : (field === 'tags' ? [`t${at}`] : (['entry', 'exit'].includes(field) ? String(at + 1000) : `v${at}x`));
+        await page.evaluate(([name, id, patch]) => (name === 'settings' ? settings.update(patch) : window[name].update(id, patch)), [store, ids[store], { [field]: value }]);
+        did[who].set(`${store} ${field}`, value);
+      }
+      await Promise.all([offline(a, false), offline(b, false)]);
+      if (random(2)) await Promise.all([a, b].map((page) => page.evaluate(() => syncing.sync())));
+      const order = random(2) ? [a, b] : [b, a];
+      await sync(...order, ...order);
+      const now = await same(a, b);
+      const label = `round ${round}`;
+      const of = (all, name) => all[name].find(({ id }) => id === ids[name]);
+      for (const [name, fields] of Object.entries(FIELDS)) {
+        for (const field of fields) {
+          const [one, two] = did.map((each) => each.get(`${name} ${field}`));
+          const got = of(now, name)[field];
+          const where = `${label}: ${name} ${field}`;
+          const bare = field === 'notes' ? got.split('\n').filter((line) => !/also entered/.test(line)).join('\n') : got;
+          if (one === undefined && two === undefined) {
+            if (field !== 'notes') assert.deepEqual(got, of(agreed, name)[field], where);
+          } else if (one === undefined || two === undefined) assert.deepEqual(bare, one ?? two, where);
+          else if (texts.includes(field)) assert.deepEqual(got.split('\n').filter((line) => [one, two].includes(line)).sort(), [one, two].sort(), where);
+          else if (field === 'tags') assert.deepEqual([...got].sort(), [...one, ...two].sort(), where);
+          else {
+            assert.ok([one, two].includes(got), where);
+            const other = got === one ? two : one;
+            const beside = { trades: of(now, 'trades').notes, transactions: of(now, 'transactions').notes, journals: wordsOfPage(of(now, 'journals').page) }[name];
+            const written = /Cents$/.test(field) ? `$${(other / 100).toFixed(2)}` : String(other);
+            if (beside !== undefined && /Cents$|^entry$|^exit$/.test(field)) assert.ok(beside.includes(written), `${where}: ${written} is not in ${beside}`);
+          }
+        }
+      }
+      const page = new Set(wordsOfPage(of(now, 'journals').page).split('\n'));
+      for (const [id, kind] of extra) {
+        const does = Object.values(fate.get(id) ?? []);
+        const was = agreed[kind].some((each) => each.id === id);
+        const stays = does.includes('removed') ? does.includes('changed') : was || does.includes('made') || does.includes('changed');
+        assert.equal(now[kind].some((each) => each.id === id), stays, `${label}: ${kind} ${id} ${does}`);
+        // Changed here and deleted there, it has its place again only if the page was written on as well.
+        const had = does.includes('made') || wordsOfPage(of(agreed, 'journals').page).includes(id);
+        if (kind === 'images' && !(stays && (does.includes('removed') || !had))) assert.equal(page.has(`[${id}]`), stays, `${label}: the place of ${id} ${does}`);
+      }
+      for (const { gone, added } of lines) {
+        for (const line of added) assert.ok(page.has(line), `${label}: ${line} is lost`);
+        for (const line of gone) assert.ok(!page.has(line), `${label}: ${line} came back`);
+      }
+      for (const line of wordsOfPage(of(agreed, 'journals').page).split('\n')) {
+        assert.ok(line.startsWith('[') || page.has(line) || lines.some(({ gone }) => gone.has(line)), `${label}: ${line} went by itself`);
+      }
+      assert.deepEqual(await leftOver(a, b), [0, 0], label);
+      agreed = now;
+    }
+    assert.ok(steps > 150, `only ${steps} steps`);
   },
 
   async 'two days that trade dates'() {

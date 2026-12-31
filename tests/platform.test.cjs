@@ -142,9 +142,22 @@ async function walk(browser, size) {
   console.log(`ok  the whole way at ${size.join('x')}`);
 }
 
+// Safari before 16.4 gives up on a whole file that has a lookbehind in it, and on everything importing it.
+function readable(folder) {
+  for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+    const file = path.join(folder, entry.name);
+    if (entry.isDirectory()) readable(file);
+    else {
+      const code = fs.readFileSync(file, 'utf8').replace(/^\s*\/\/.*$/gm, '');
+      assert.doesNotMatch(code, /\(\?<[=!]|\bstatic\s*\{/, `${file} cannot be read by Safari 15.4`);
+    }
+  }
+}
+
 server.listen(0, async () => {
   const browser = await chromium.launch();
   try {
+    readable(path.join(ROOT, 'js'));
     // One after the other: the drawing is done by the processor here.
     for (const size of [[1440, 900], [390, 844]].filter(([w]) => !only || w === only)) await walk(browser, size);
   } catch (error) {

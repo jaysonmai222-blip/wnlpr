@@ -68,7 +68,7 @@ async function call(path, { headers, wait = WAIT, ...options } = {}) {
     response = await fetch(SUPABASE.url + path, {
       ...options,
       headers: { apikey: SUPABASE.key, authorization: `Bearer ${bearer}`, ...headers },
-      signal: AbortSignal.timeout(wait),
+      signal: AbortSignal.timeout?.(wait), // Safari before 16 has none
     });
   } catch (error) {
     throw new ServerError('offline', 'The account cannot be reached right now.', error);

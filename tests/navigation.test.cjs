@@ -342,6 +342,14 @@ const tests = {
     assert.deepEqual(page.errors, []);
   },
 
+  async 'index.html knows every section of the router'() {
+    const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    const [, names] = /\^#\(([a-z|]+)\)/.exec(html);
+    const page = await open();
+    const known = await page.evaluate(async () => Object.keys((await import('/js/router.js')).TITLES));
+    assert.deepEqual(names.split('|').sort(), known.sort());
+  },
+
   async 'an unknown address is as none'() {
     for (const hash of ['#nowhere', '#journalist', '#constructor', '#dashboard']) {
       const page = await open({ hash, reducedMotion: 'reduce' });

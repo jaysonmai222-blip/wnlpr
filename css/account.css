@@ -43,8 +43,19 @@
   .account-link:hover { color: var(--ink); }
   .account-link:hover::before { transform: none; }
 }
+/* Something is not reaching the account: a drop of crimson hangs before the words. */
+.account-link.is-wrong { color: var(--ink); background: radial-gradient(circle at 3px 50%, var(--crimson-deep) 2.5px, transparent 3px) no-repeat; padding-left: 13px; }
 .dashboard-header .account-link { margin-left: auto; }
 /* The sections take a line of their own there; this stays beside the way back. */
 @media (max-width: 860px) { .shell-header .shell-nav { order: 1; } }
 @media (max-width: 600px) { .shell-header .account-link { font-size: .875rem; letter-spacing: .02em; } }
+/* The words for trouble are longer than "Account", and stay on the line of the name: where it is
+   narrow a part of them, and then the word beside the arrow back, is left to be heard only. */
+@media (max-width: 1100px) {
+  .shell-header .account-rest { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@media (max-width: 400px), (min-width: 861px) and (max-width: 1000px) {
+  .shell-header:has(.is-wrong) { column-gap: 16px; }
+  .shell-header:has(.is-wrong) .shell-back > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 @media (prefers-reduced-motion: reduce) { .account-link::before { transition: none; } }

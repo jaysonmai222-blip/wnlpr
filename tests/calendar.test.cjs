@@ -107,7 +107,7 @@ const tests = {
       window.trade = (await store.trades.create(id, {})).id;
     }, TENTH);
     await page.waitForFunction((date) => /1 trade/.test(document.querySelector(`[data-date="${date}"]`).ariaLabel), TENTH);
-    assert.match(await label(page, TENTH), /journal, P&L not recorded, 1 trade$/);
+    assert.match(await label(page, TENTH), /journal, P&L not recorded, 1 trade, 1 trade without P&L$/);
     assert.equal(await wash(), grey);
     assert.doesNotMatch(await cell(page, TENTH).textContent(), /\$/);
     assert.equal(await value(page, 'overview', 'pnl'), 'Nothing recorded');
@@ -244,6 +244,34 @@ const tests = {
     assert.equal(await page.locator('[data-period][aria-pressed="true"]').count(), 0);
   },
 
+  async 'trades without a P&L are marked on their day and counted in both sums'() {
+    const { other, page } = await open({
+      '2026-12-01': [10000, null], '2026-12-02': [5000], '2026-12-03': [null, null], '2026-11-20': [null],
+    });
+    const marked = () => page.locator('.calendar-open').evaluateAll((all) => all.map((node) => node.closest('button').dataset.date));
+    assert.deepEqual(await marked(), ['2026-12-01', '2026-12-03']);
+    assert.match(await label(page, '2026-12-01'), /gain, \+\$100\.00, 2 trades, 1 trade without P&L$/);
+    assert.match(await label(page, '2026-12-02'), /gain, \+\$50\.00, 1 trade$/);
+    assert.equal(await value(page, 'overview', 'pnl'), '+$150.00'); // which figure counts has not changed
+    assert.equal(await note(page, 'overview', 'pnl'), '1 journal without P&L left out, 3 trades without P&L');
+    await page.getByRole('button', { name: 'Last 3 months' }).click();
+    assert.equal(await note(page, 'period', 'pnl'), '2 journals without P&L left out, 4 trades without P&L');
+
+    // A figure entered by hand stands, and its trades are still said to be unfinished.
+    await other.evaluate(async () => store.journals.update((await store.journals.byDate('2026-12-03')).id, { pnlCents: 700 }));
+    await shows(page, '2026-12-03', 'win');
+    assert.match(await label(page, '2026-12-03'), /gain, \+\$7\.00, 2 trades, 2 trades without P&L$/);
+    assert.equal(await note(page, 'overview', 'pnl'), '3 trades without P&L');
+
+    await other.evaluate(async () => {
+      for (const { id } of await store.journals.list()) {
+        for (const trade of await store.trades.list(id)) await store.trades.update(trade.id, { pnlCents: 100 });
+      }
+    });
+    await page.waitForFunction(() => !document.querySelector('.calendar-open'));
+    assert.equal(await page.locator('.calendar-overview .is-pnl .calendar-note').isVisible(), false);
+  },
+
   async 'nothing recorded is said, not counted'() {
     const page = await calendar(await context());
     assert.equal(await value(page, 'overview', 'pnl'), 'Nothing recorded');
@@ -287,6 +315,7 @@ const tests = {
     const { page } = await open({
       '2026-12-01': [35000], '2026-12-02': [-124000], '2026-12-03': [123456789], '2026-12-04': [40],
       '2026-12-05': [-99999999], '2026-12-07': [1235000], '2026-12-08': [0], '2026-12-09': [null],
+      '2026-12-10': [123456789, null], '2026-12-11': Array(12).fill(null).with(0, -99999999),
     });
     for (const [width, height] of [[320, 640], [390, 844], [768, 1024], [1024, 768], [1440, 900]]) {
       await page.setViewportSize({ width, height });
@@ -294,7 +323,7 @@ const tests = {
         const sheet = document.querySelector('.shell-sheet');
         const bad = [...document.querySelectorAll('.calendar-day')].flatMap((day) => {
           const box = day.getBoundingClientRect();
-          return [...day.querySelectorAll('.calendar-full, .calendar-short')]
+          return [...day.querySelectorAll('.calendar-full, .calendar-short, .calendar-open')]
             .map((node) => node.getBoundingClientRect())
             .filter((r) => r.width && (r.left < box.left || r.right > box.right || r.bottom > box.bottom))
             .map(() => day.dataset.date);

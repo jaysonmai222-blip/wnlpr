@@ -7,7 +7,6 @@ import { ARROW, drawing } from '../../marks.js';
 import { addressOf } from '../../router.js';
 import { button, el, errorState, notify } from '../../ui.js';
 import { openCreate } from './create.js';
-import { openExport } from './export.js';
 import { STATUS, count, dateParts, withoutPnl } from './wording.js';
 
 const PAUSE = 80; // ms; one save often brings several changes
@@ -128,10 +127,28 @@ export function createLibrary({ book, open, go }) {
     beginning = false;
   }
 
+  // Fetched when it is wanted: few visits need it, and whatever is wrong with it must not take the wall along.
+  let fetching = false;
+  let failures = 0;
+  async function exportAll() {
+    if (fetching) return;
+    fetching = true;
+    try {
+      // A browser may remember that a module failed; asked for differently, it tries again.
+      const { openExport } = await import(`./export.js${failures ? `?again=${failures}` : ''}`);
+      if (!gone) openExport({ book });
+    } catch (error) {
+      failures += 1;
+      console.error('AEVUM: the export could not be fetched.', error);
+      if (!gone) notify('The export could not be opened. Check the connection and try again.', { error: true });
+    }
+    fetching = false;
+  }
+
   const total = el('span');
   const realized = el('span', { class: 'journal-total-figure' });
   const totals = el('p', { class: 'journal-totals' }, total, realized);
-  const send = oneADay ? null : button('Export', () => openExport({ book }), { class: 'ui-button is-line journal-send', hidden: true });
+  const send = oneADay ? null : button('Export', exportAll, { class: 'ui-button is-line journal-send', hidden: true });
   const add = el('button', { type: 'button', class: 'journal-card journal-add', onclick: () => (oneADay ? openCreate({ open }) : begin()) },
     drawing('journal-plus', 'path', { d: PLUS }, '0 0 40 40'),
     el('span', { class: 'journal-add-label' }, words.add));

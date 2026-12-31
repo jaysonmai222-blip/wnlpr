@@ -3,6 +3,7 @@
 
 import { account, accountsOn, isVisitor, onAccount } from '../data/whose.js';
 import { button, confirm, el, field, input, notify, openDialog, useStyles } from '../ui.js';
+import { onTrouble, startAfresh, troubleWords } from './standing.js';
 
 const SHORTEST = 8; // letters in a password
 const session = () => import('./session.js');
@@ -33,6 +34,7 @@ function askIn(first) {
 
     function finish({ brought }) {
       done = true;
+      startAfresh();
       close();
       if (brought) notify('What you had written here is in your account now.');
     }
@@ -255,8 +257,14 @@ export function accountLink() {
   useStyles('account');
   const node = el('button', { type: 'button', class: 'account-link', 'aria-haspopup': 'dialog',
     onclick: () => openDoor({ view: 'choose' }) });
-  const name = () => { node.textContent = isVisitor() ? 'Sign in' : 'Account'; };
+  const name = () => {
+    const wrong = isVisitor() ? null : troubleWords();
+    const [words, rest] = wrong ?? [isVisitor() ? 'Sign in' : 'Account'];
+    node.replaceChildren(words, ...(rest ? [el('span', { class: 'account-rest' }, ` ${rest}`)] : []));
+    node.classList.toggle('is-wrong', Boolean(wrong));
+  };
   name();
   onAccount(name);
+  onTrouble(name);
   return node;
 }

@@ -251,6 +251,25 @@ const tests = {
     assert.deepEqual(page.errors, []);
   },
 
+  async 'the export is fetched on the press, and says so if it does not come'() {
+    const page = await open('#backtest', { days: [{ page: [{ text: 'One' }] }] });
+    // Without the page of a day, which brings the export along with it.
+    await page.route(/\/journal\/day\.js/, (route) => route.fulfill({ contentType: 'text/javascript', body: 'export const createDay = null, createOffer = null;' }));
+    let broken = true;
+    let asked = 0;
+    await page.route(/\/journal\/export\.js/, (route) => { asked += 1; return broken ? route.abort() : route.continue(); });
+    await page.reload();
+    await wall(page);
+    assert.equal(asked, 0);
+    const press = () => page.getByRole('button', { name: 'Export', exact: true }).click();
+    await press();
+    await page.getByText('The export could not be opened.').waitFor();
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    broken = false;
+    await press();
+    await page.getByRole('dialog', { name: 'Export backtests' }).waitFor();
+  },
+
   async 'an address of a backtest that is gone leads to the wall'() {
     const page = await open('#backtest/nothing-here', { days: [{ date: '2025-03-04' }] });
     await wall(page);

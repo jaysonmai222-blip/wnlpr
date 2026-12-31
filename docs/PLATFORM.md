@@ -16,7 +16,7 @@ Class names start with the section: `journal-…`, `calendar-…`, `expenses-…
 
 ## A day in the Journal (`js/sections/journal/`)
 
-One open sheet to write on through the day, with images pasted among the lines (`page.js`). Under it the result: the P&L by hand, or trades that add up to it. Everything else is folded away under "More", and opens by itself where something is filled in. Nothing else is asked. An image taken off the page can be put back for a moment, and is deleted from the store only after the day is left.
+One open sheet to write on through the day, with images pasted among the lines (`page.js`). Under it the result: the P&L by hand, or trades that add up to it. Everything else is folded away under "More", and opens by itself where something is filled in. Nothing else is asked. An image taken off the page can be put back, by undo or under Removed images, and is deleted only when the day is left after this browser has known it unused for 30 days.
 
 ## Backtesting
 
@@ -44,6 +44,7 @@ journals.remove(id)                -> with its trades and images, in one transac
 trades.list(journalId), trades.create(journalId, fields), trades.update(id, patch), trades.remove(id)
 images.list({ journalId, tradeId? })      -> tradeId null means the journal's own; left out means all
 images.add({ journalId, tradeId, kind, file }), images.update(id, { kind, caption }), images.reorder(ids), images.remove(id)
+images.newId(), images.keep(image), images.removeUnused(journalId, ids, before)     // for the page; add takes an optional id
 tags.list(), tags.add(name), tags.remove(name)
 transactions.list(), .create(fields), .update(id, patch), .remove(id)     // create takes an optional id: the same id twice is one record
 settings.get() -> { startingBalanceCents | null }, settings.update(patch)
@@ -63,7 +64,7 @@ Rules, in `js/data/results.js` as pure functions, the only place they are worked
 - `dayResult(journal, trades)` -> `{ pnlCents, status, tradeCount, wins, losses, breakeven, unrecorded, source }`. If any trade has a realized P&L, the day is the sum of the trades (`source: 'trades'`). Otherwise it is the figure entered by hand (`'manual'`), or null (`null`). A sum of exactly zero while some trades have no P&L is null, not break-even.
 - `status`: `'win'` above zero, `'loss'` below, `'neutral'` at exactly zero, `'unrecorded'` when null.
 - A summary from `journals.list()` is the journal with `result: dayResult(...)` added.
-- `summarise(summaries, from?, to?)` -> `{ pnlCents (null if nothing is recorded), tradeCount, wins, losses, breakeven, winRate (of trades, 0 to 1, null without any won or lost), winningDays, losingDays, neutralDays, unrecordedDays }`.
+- `summarise(summaries, from?, to?)` -> `{ pnlCents (null if nothing is recorded), tradeCount, wins, losses, breakeven, winRate (of trades, 0 to 1, null without any won or lost), winningDays, losingDays, neutralDays, unrecordedDays, unrecordedTrades }`.
 - `totals(transactions)` -> `{ spentCents, earnedCents, netCents }`.
 - Hypothetical, missed and violation notes never affect a figure. Journal results never enter the totals of the expenses.
 - `realizedR(trade)` -> `{ r }` or `{ why: 'unfinished' | 'riskless' | 'contradictory' }`. No P&L is unfinished. A break-even is 0R if its risk is known. Otherwise the R written down, or else the one its prices give, as long as its sign agrees with the P&L.

@@ -34,7 +34,7 @@ export function createShell({ go }) {
     .map(([section, title]) => link(section, { class: 'shell-link', dataset: { section } }, title));
   const header = el('header', { class: 'shell-header' },
     link('dashboard', { class: 'brand shell-brand', 'aria-label': 'AEVUM, back to the dashboard' }, brandLetters()),
-    link('dashboard', { class: 'shell-back' }, drawing('shell-arrow', 'path', { d: ARROW }, '0 0 48 14'), 'Dashboard'),
+    link('dashboard', { class: 'shell-back' }, drawing('shell-arrow', 'path', { d: ARROW }, '0 0 48 14'), el('span', {}, 'Dashboard')),
     el('nav', { class: 'shell-nav', 'aria-label': 'Sections' }, links), accountLink() ?? []);
   startGate();
   const main = el('main', { class: 'shell-main', tabIndex: -1 });

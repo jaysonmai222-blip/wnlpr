@@ -1,69 +1,139 @@
 // The day's page: one open sheet to write on, with images among the lines. Kept in the store as
 // a list of { text } (its lines parted by line breaks) and { image: id }, never as HTML.
+//
+// Writing itself is left to the browser. Whatever touches an image, and every paste, is worked out
+// on the page's lines (lines.js) and drawn, and undo is our own (history.js).
 
 import { joinPages } from '../../account/merge.js';
+import { backtestBook, journalBook } from '../../data/store.js';
 import { isVisitor, onAccount } from '../../data/whose.js';
 import { button, el, notify, openDialog, useStyles } from '../../ui.js';
+import { meansWords, readData, sayLeftOut } from './clipboard.js';
+import { createHistory } from './history.js';
+import { endOf, isBefore, pad, replace, slice, toBlocks, toLines } from './lines.js';
 
 useStyles('page');
 
 const PAUSE = 500; // ms after the last keystroke
 const REGRET = 12000; // ms in which a removed image can be put back where it was
 const STILL = 4000; // ms without a keystroke, after which the page may be drawn anew
-const RECENT = 60000; // ms; a younger image may belong to another tab that has not saved yet
+const DAY = 86400000;
+const KEPT = 30; // days that an image is kept after it was first found to be on no page
 
 const isFigure = (node) => node?.nodeName === 'FIGURE' && node.dataset.image !== undefined;
 const isBlock = (node) => /^(P|DIV|LI|UL|OL|H[1-6]|BLOCKQUOTE|PRE|TABLE|TR|SECTION|ARTICLE)$/.test(node.nodeName);
-const picturesIn = (data) => [...(data?.files ?? [])].filter((file) => file.type.startsWith('image/'));
 
-/** What a sheet, or something copied from one, says. */
-export function readPage(root) {
-  const blocks = [];
-  let lines = [];
+/**
+ * The lines of a sheet, or of something copied from one. points: [{ node, offset }], places in the
+ * document, each of which is given its place on the page as `at`.
+ */
+function readLines(root, points = []) {
+  const lines = [];
   let line = null;
   const endLine = () => { if (line !== null) lines.push(line); line = null; };
-  const endText = () => { endLine(); if (lines.length) blocks.push({ text: lines.join('\n') }); lines = []; };
+  const mark = (node, offset, letters = 0) => {
+    for (const point of points) {
+      if (point.node === node && (offset === null || point.offset === offset)) {
+        point.at = { line: lines.length, offset: (line ?? '').length + (offset === null ? Math.min(point.offset, letters) : 0) };
+      }
+    }
+  };
+  function children(node) {
+    node.childNodes.forEach((child, i) => {
+      mark(node, i);
+      walk(child);
+    });
+    mark(node, node.childNodes.length);
+  }
   function walk(node) {
     if (node.nodeType === Node.TEXT_NODE) {
+      mark(node, null, node.data.length);
       // Between blocks, the white space of copied HTML says nothing.
       if (node.parentNode === root && !node.data.trim()) return;
       line = (line ?? '') + node.data.replaceAll('\u00a0', ' ');
     } else if (isFigure(node)) {
-      if (!node.dataset.image) return; // still being added, or removed
-      endText();
-      blocks.push({ image: node.dataset.image });
+      endLine();
+      for (const point of points) if (node.contains(point.node)) point.at = { line: lines.length, offset: node.dataset.image ? 1 : 0 };
+      if (node.dataset.image) lines.push({ image: node.dataset.image }); // otherwise removed
     } else if (node.nodeName === 'BR') {
       line ??= '';
       if (node.nextSibling) endLine(); // the last one in a line only holds it open
     } else if (node.nodeType === Node.ELEMENT_NODE && !/^(STYLE|SCRIPT|FIGURE)$/.test(node.nodeName)) {
       if (!isBlock(node)) {
-        node.childNodes.forEach(walk);
+        children(node);
         return;
       }
       endLine();
-      const before = lines.length + blocks.length;
-      node.childNodes.forEach(walk);
-      if (line === null && lines.length + blocks.length === before) line = '';
+      const before = lines.length;
+      children(node);
+      if (line === null && lines.length === before) line = '';
       endLine();
     }
   }
-  root.childNodes.forEach(walk);
-  endText();
-  return blocks.every(({ image, text }) => !image && !text.trim()) ? [] : blocks;
+  children(root);
+  endLine();
+  if (!lines.length) lines.push('');
+  for (const point of points) if (point.at?.line >= lines.length) point.at = endOf(lines);
+  return lines;
+}
+
+// ---------- Images that are on no page ----------
+
+// When this browser first found each of them unused: { id: time }. Kept here and not in the account, so
+// that no other device's clock counts. Without it nothing is ever deleted.
+const UNUSED = 'aevum-unused-images';
+function readUnused() {
+  try {
+    return JSON.parse(localStorage.getItem(UNUSED)) ?? {};
+  } catch {
+    return {};
+  }
+}
+function writeUnused(marks) {
+  try {
+    localStorage.setItem(UNUSED, JSON.stringify(marks));
+  } catch {
+    // Blocked or full: they are kept longer.
+  }
+}
+
+/**
+ * Notes which of the images are not used, and gives the ids of those that have not been for KEPT days.
+ * One that was put back anywhere has been touched since, and starts afresh.
+ */
+function longUnused(pictures, used) {
+  const now = Date.now();
+  const marks = readUnused();
+  const long = [];
+  for (const { id, updatedAt } of pictures) {
+    if (used.has(id)) delete marks[id];
+    else if (!(marks[id] >= updatedAt && marks[id] <= now)) marks[id] = now;
+    else if (marks[id] < now - KEPT * DAY) {
+      long.push(id);
+      delete marks[id];
+    }
+  }
+  writeUnused(marks);
+  return long;
 }
 
 /**
  * value: the blocks to begin with. onchange(blocks, pause) after anything has changed.
- * Also gives idle(), which resolves when no image is being added any more, and tidy(blocks),
- * which deletes the images that the stored page no longer shows.
+ * Also gives take(data), which takes in what was pasted elsewhere on the day, idle(), which resolves
+ * when no image is on its way to the store any more, and tidy(blocks), which deletes the images that the
+ * stored page has not shown for a long time.
  */
 export function createPage({ book: { images, words }, journalId, value, onchange }) {
   let gone = false;
-  let adding = 0;
   let typed = 0; // when something was last written here
-  let waiting = []; // those who asked for idle()
   let shown = JSON.stringify(value);
-  const urls = new Map(); // image id -> object URL
+  let used = new Set(value.map(({ image }) => image)); // the images on the page, as far as they are stored
+  const pictures = new Map(); // image id -> { image, url }, also of those taken off the page
+  const seen = new Set(used); // everything that has been on this sheet
+  const pending = new Map(); // id of an image still being added -> its promise
+  const failed = new Set(); // ids that came to nothing
+  const busy = new Set(); // promises of what is on its way to the store
+  const history = createHistory(pad(toLines(value)).lines);
 
   const sheet = el('div', {
     class: 'page-sheet', role: 'textbox', 'aria-multiline': 'true', 'aria-label': words.page,
@@ -71,32 +141,40 @@ export function createPage({ book: { images, words }, journalId, value, onchange
   });
   const file = el('input', {
     type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', multiple: true, hidden: true,
-    'aria-label': 'Images', onchange: () => { add([...file.files]); file.value = ''; },
+    'aria-label': 'Images',
+    onchange: () => {
+      const { to } = whereNow();
+      add([...file.files], { from: to, to }); // beside what is selected, not in place of it
+      file.value = '';
+    },
   });
+  const removed = button('', () => showRemoved(), { kind: 'quiet', hidden: true });
   const node = el('div', { class: 'page' }, sheet,
     el('div', { class: 'page-foot' }, button('Add image', () => file.click()),
-      el('span', { class: 'ui-hint' }, 'Or paste one with Ctrl+V, or drop it on the page.'), file));
+      el('span', { class: 'ui-hint' }, 'Or paste one with Ctrl+V, or drop it on the page.'), removed, file));
 
   // ---------- Building ----------
 
   const paragraph = (text = '') => el('p', {}, text || el('br'));
 
-  function figure(id = '') {
-    return el('figure', { class: `page-figure${id ? '' : ' is-adding'}`, contentEditable: 'false', dataset: { image: id } },
-      id ? picture(id) : 'Adding image…');
+  function figure(id) {
+    const waits = pending.has(id);
+    return el('figure', { class: `page-figure${waits ? ' is-adding' : ''}`, contentEditable: 'false', dataset: { image: id } },
+      waits ? 'Adding image…' : picture(id));
   }
   function picture(id) {
-    const url = urls.get(id);
+    const url = pictures.get(id)?.url;
     if (!url) return [el('span', { class: 'page-missing' }, 'This image is not on this device.'), removal()];
     return [el('button', { type: 'button', class: 'page-open', 'data-browse': true, 'aria-label': 'See the image larger' },
       el('img', { src: url, alt: '', draggable: false })), removal()];
   }
   const removal = () => el('button', { type: 'button', class: 'page-remove', 'aria-label': 'Remove image' }, 'Remove');
 
-  const build = (blocks) => blocks.flatMap(({ text, image }) => (
-    image ? [figure(image)] : text.split('\n').map((line) => paragraph(line))));
+  function keepPicture(image) {
+    if (!gone && !pictures.has(image.id)) pictures.set(image.id, { image, url: URL.createObjectURL(image.blob) });
+  }
 
-  /** There is always a line to write on, before, between and after the images. */
+  /** The same as pad(), for what the browser has written. */
   function settle() {
     if (!sheet.lastElementChild) sheet.append(paragraph());
     for (const each of sheet.querySelectorAll(':scope > figure')) {
@@ -107,129 +185,253 @@ export function createPage({ book: { images, words }, journalId, value, onchange
       && sheet.children.length < 2);
   }
 
+  // What is stored: without the images that are not in the store yet.
+  const blocksNow = () => toBlocks(readLines(sheet).filter((line) => !pending.has(line.image)));
+
   function changed(pause = 0) {
     settle();
-    const blocks = readPage(sheet);
+    const blocks = blocksNow();
     const next = JSON.stringify(blocks);
     if (next === shown) return;
     shown = next;
+    const before = used;
+    used = new Set(blocks.flatMap(({ image }) => image ?? []));
+    for (const id of used) {
+      seen.add(id);
+      if (!before.has(id) && pictures.has(id)) keep(pictures.get(id).image);
+    }
+    countRemoved();
     onchange(blocks, pause);
+  }
+
+  function during(work) {
+    busy.add(work);
+    work.finally(() => busy.delete(work));
+  }
+  // Back on the page, so that no tab and no other device clears it away as unused.
+  function keep(image) {
+    during(images.keep(image).catch((error) => {
+      if (error.code !== 'missing') notify(error.message, { error: true });
+    }));
   }
 
   async function load() {
     for (const image of await images.list({ journalId, tradeId: null })) {
       if (gone) return;
-      if (!urls.has(image.id)) urls.set(image.id, URL.createObjectURL(image.blob));
+      keepPicture(image);
     }
+    countRemoved();
   }
 
-  function draw(blocks) {
-    sheet.replaceChildren(...build(blocks));
+  function draw(lines) {
+    resume = null;
+    // The images stay the same elements, or each would be decoded again and flicker.
+    const old = new Map([...sheet.querySelectorAll(':scope > figure')].map((each) => [each.dataset.image, each]));
+    sheet.replaceChildren(...lines.map((line) => {
+      if (typeof line === 'string') return paragraph(line);
+      const same = old.get(line.image);
+      old.delete(line.image);
+      return same ?? figure(line.image);
+    }));
     settle();
   }
 
   // ---------- Where things go ----------
 
-  /** The block on the sheet that holds the cursor, split there; whatever is put in goes before it. */
-  function split(at) {
-    const selection = getSelection();
-    let range = at ?? (selection.rangeCount ? selection.getRangeAt(0) : null);
-    if (!range || !sheet.contains(range.startContainer)) {
-      // Nowhere in particular: at the end, on a line of its own.
-      const last = sheet.lastElementChild;
-      if (last?.nodeName !== 'FIGURE' && !last?.textContent) return last;
-      return sheet.appendChild(paragraph());
-    }
-    if (!range.collapsed && !at) range.deleteContents();
-    if (range.startContainer === sheet) {
-      const next = sheet.childNodes[range.startOffset];
-      return next ?? sheet.appendChild(paragraph());
-    }
-    let block = range.startContainer;
-    while (block.parentNode !== sheet) block = block.parentNode;
-    if (isFigure(block)) return block.nextSibling ?? sheet.appendChild(paragraph());
-    if (block.nodeType === Node.TEXT_NODE) {
-      const line = paragraph();
-      block.before(line);
-      const offset = range.startOffset;
-      line.replaceChildren(block);
-      range = document.createRange();
-      range.setStart(block, offset);
-      block = line;
-    }
-    if (!block.textContent) return block;
-    const rest = document.createRange();
-    rest.setStart(range.startContainer, range.startOffset);
-    rest.setEnd(block, block.childNodes.length);
-    const after = block.cloneNode(false);
-    after.append(rest.extractContents());
-    if (!after.textContent) after.replaceChildren(el('br'));
-    block.after(after);
-    if (!block.textContent) block.remove();
-    return after;
-  }
-
-  function placeCursor(block) {
-    const range = document.createRange();
-    range.setStart(block, 0);
-    getSelection().removeAllRanges();
-    getSelection().addRange(range);
-  }
-
   const isWriting = () => document.hasFocus() && sheet.contains(document.activeElement);
 
-  // By line and letter, which is near enough after a page has been drawn anew.
-  function readCursor() {
-    const { anchorNode, anchorOffset } = getSelection();
-    const line = [...sheet.children].findIndex((each) => each.contains(anchorNode));
-    return line < 0 ? null : { line, offset: anchorNode.nodeType === Node.TEXT_NODE ? anchorOffset : 0 };
+  /** The selection as two places on the page, or null if it is not in the sheet. */
+  function readSelection() {
+    const selection = getSelection();
+    if (!selection.rangeCount) return null;
+    const range = selection.getRangeAt(0);
+    return sheet.contains(range.startContainer) && sheet.contains(range.endContainer) ? placesOf(range) : null;
   }
-  function restoreCursor({ line, offset }) {
+  function placesOf(range) {
+    const from = { node: range.startContainer, offset: range.startOffset };
+    const to = { node: range.endContainer, offset: range.endOffset };
+    const lines = readLines(sheet, [from, to]);
+    if (!from.at) return null;
+    return { lines, from: from.at, to: range.collapsed || !to.at ? from.at : to.at };
+  }
+  let resume = null; // where writing would go on, after something was put in without the focus
+  const readCursor = () => (isWriting() ? readSelection()?.to ?? null : null);
+
+  function whereNow() {
+    const lines = readLines(sheet);
+    const at = resume ?? endOf(lines); // nowhere in particular is at the end
+    return readSelection() ?? { lines, from: at, to: at };
+  }
+
+  function placeCursor({ line, offset }) {
     const block = sheet.children[Math.min(line, sheet.children.length - 1)];
-    const text = block?.firstChild;
+    if (isFigure(block)) return;
+    const text = block.firstChild;
     if (text?.nodeType === Node.TEXT_NODE) getSelection().collapse(text, Math.min(offset, text.length));
-    else if (block && !isFigure(block)) placeCursor(block);
+    else getSelection().collapse(block, 0);
+    const box = getSelection().getRangeAt(0).getBoundingClientRect();
+    const { top, bottom } = box.height ? box : block.getBoundingClientRect();
+    if (top < 0 || bottom > innerHeight) block.scrollIntoView({ block: 'center' });
   }
+
+  /** Puts lines in place of what stands between two places, as one step. */
+  function edit({ from, to }, put, { focus = isWriting(), before = readCursor() } = {}) {
+    const next = replace(readLines(sheet), from, to, put);
+    const selected = readSelection();
+    draw(next.lines);
+    if (focus) {
+      sheet.focus({ preventScroll: true });
+      placeCursor(next.cursor);
+    } else if (selected) { // the browser would leave it at the very top
+      getSelection().removeAllRanges();
+      resume = next.cursor;
+    }
+    history.note(readLines(sheet), next.cursor, { before });
+    changed();
+  }
+
+  // ---------- Undo ----------
+
+  function show({ page, cursor }) {
+    draw(JSON.parse(page).filter(({ image }) => !failed.has(image)));
+    if (cursor && isWriting()) placeCursor(cursor);
+    changed();
+  }
+  /** direction: 'undo' or 'redo'. */
+  function step(direction) {
+    const before = JSON.stringify(readLines(sheet));
+    for (let state = history[direction](); state; state = history[direction]()) {
+      show(state);
+      if (JSON.stringify(readLines(sheet)) !== before) return; // else only what came to nothing
+    }
+  }
+
+  function onkeydown(event) {
+    if (event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey) || isVisitor()) return;
+    // By the key's place where the letters are of another script.
+    const key = /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() : event.code.replace('Key', '').toLowerCase();
+    const redo = key === 'z' ? event.shiftKey : key === 'y' && event.ctrlKey && !event.shiftKey;
+    if (key !== 'z' && !redo) return;
+    // Also when the focus is nowhere, as after an image was removed; never from another field.
+    const nowhere = event.target === document.body || event.target.matches?.('.shell-main');
+    if (!sheet.contains(event.target) && (!nowhere || history.isEmpty || document.querySelector('dialog[open]'))) return;
+    event.preventDefault();
+    if (!composing && !event.isComposing) step(redo ? 'redo' : 'undo'); // half a word is the keyboard's own
+  }
+  document.addEventListener('keydown', onkeydown);
 
   // ---------- Images ----------
 
-  async function add(files, at) {
-    if (!files.length) return;
-    const hadFocus = sheet.contains(document.activeElement);
-    const after = split(at);
-    const places = files.map(() => figure());
-    after.before(...places);
-    settle();
-    if (hadFocus || at) {
-      sheet.focus({ preventScroll: true });
-      placeCursor(after);
+  const placesFor = (id) => [...sheet.querySelectorAll(':scope > figure')].filter((each) => each.dataset.image === id);
+
+  /**
+   * Puts lines on the page, some of them images that are new here. sources: Map of the id of each of
+   * those -> how to get its { file, caption }. Resolves to how many of those were lost.
+   */
+  function put(lines, sources, where, options) {
+    const errors = [];
+    let last = [...pending.values()].at(-1); // one after another: decoding several at once is hard on a phone
+    for (const [id, source] of sources) {
+      last = (async (before) => {
+        await before;
+        try {
+          return await images.add({ id, journalId, kind: 'page', ...await source() });
+        } catch (error) {
+          errors.push(error);
+          return null;
+        }
+      })(last);
+      pending.set(id, last);
     }
-    adding += 1;
-    for (const [i, each] of files.entries()) {
-      const place = places[i];
-      try {
-        const image = await images.add({ journalId, kind: 'page', file: each });
-        if (!gone) urls.set(image.id, URL.createObjectURL(image.blob));
-        // Filled in even after leaving: the page is read once more when the last one is in.
-        place.dataset.image = image.id;
-        place.classList.remove('is-adding');
-        place.replaceChildren(...(gone ? [] : picture(image.id)));
-        changed();
-      } catch (error) {
-        place.remove();
-        notify(error.message, { error: true });
+    edit(where, lines, options);
+    const mine = history.now;
+    const work = (async () => {
+      const lost = [];
+      for (const id of sources.keys()) {
+        const image = await pending.get(id);
+        if (image) arrive(image);
+        else lost.push(id);
       }
+      if (lost.length) giveUp(lost, errors, lines.length === lost.length && mine);
+      return lost.length;
+    })();
+    during(work);
+    return work;
+  }
+
+  function arrive(image) {
+    const { id } = image;
+    keepPicture(image);
+    pending.delete(id);
+    const places = placesFor(id); // none, if it was undone meanwhile
+    for (const place of places) {
+      place.classList.remove('is-adding');
+      place.replaceChildren(...(gone ? [] : picture(id)));
     }
-    adding -= 1;
-    settle();
-    if (!adding) {
-      for (const done of waiting) done();
-      waiting = [];
+    if (places.length) used.add(id);
+    // Also after leaving: the page is read once more when the last one is in.
+    changed();
+    countRemoved();
+  }
+
+  /** only: the state that nothing but these led to, if that is so. */
+  function giveUp(lost, errors, only) {
+    for (const id of lost) {
+      pending.delete(id);
+      failed.add(id);
     }
+    if (only && history.now === only) {
+      show(history.undo()); // nothing came of it, so what they were put in place of comes back
+      history.drop();
+    } else {
+      for (const place of lost.flatMap(placesFor)) place.remove();
+      settle();
+      history.amend(readLines(sheet));
+    }
+    const [{ message }] = errors;
+    notify(lost.length > 1 ? `${lost.length} images were not added. ${message}` : message, { error: true });
+  }
+
+  function add(files, where = whereNow(), options = {}) {
+    if (!files.length) return Promise.resolve(0);
+    const sources = new Map(files.map((each) => [images.newId(), async () => ({ file: each })]));
+    return put([...sources.keys()].map((image) => ({ image })), sources, where, options);
+  }
+
+  /**
+   * Lines copied from a day or a backtest. An image that was cut from this page is the same one again;
+   * any other gets a record of its own, so that no two places depend on one. An id proves nothing:
+   * the image is read from this browser's own records, and what is not there is left out.
+   */
+  function putCopied(lines, where, options) {
+    const here = new Set(readLines(sheet).map(({ image }) => image));
+    const between = new Set(slice(readLines(sheet), where.from, where.to).map(({ image }) => image)); // about to be replaced
+    const sources = new Map();
+    const own = lines.map((line) => {
+      const { image: id } = line;
+      if (!id) return line;
+      if (seen.has(id) && !pending.has(id) && !failed.has(id) && (!here.has(id) || between.has(id))) {
+        here.add(id);
+        between.delete(id);
+        return line;
+      }
+      const copy = images.newId();
+      const coming = pending.get(id);
+      sources.set(copy, async () => {
+        await coming;
+        const image = await journalBook.images.get(id) ?? await backtestBook.images.get(id);
+        if (!image) throw new Error('An image could not be pasted, because it is not in this browser.');
+        return { file: image.blob, caption: image.caption };
+      });
+      return { image: copy };
+    });
+    return put(own, sources, where, options);
   }
 
   function remove(target) {
     const id = target.dataset.image;
+    const before = readCursor();
+    const hadFocus = target.contains(document.activeElement);
     target.dataset.image = '';
     target.classList.add('is-removed');
     const old = [...target.childNodes];
@@ -237,34 +439,128 @@ export function createPage({ book: { images, words }, journalId, value, onchange
     const timer = setTimeout(finish, REGRET);
     const back = button('Put it back', () => {
       clearTimeout(timer);
+      const cursor = readCursor();
       target.dataset.image = id;
       target.classList.remove('is-removed');
       target.replaceChildren(...old);
+      history.note(readLines(sheet), cursor, { before: cursor });
       changed();
     }, { kind: 'quiet' });
     target.replaceChildren('Image removed.', back);
+    if (hadFocus) back.focus({ preventScroll: true }); // and Ctrl+Z still reaches the page
+    history.note(readLines(sheet), before, { before });
     changed();
   }
 
   function enlarge(target) {
     const { body } = openDialog({ title: 'Image', size: 'large' });
-    body.append(el('img', { class: 'page-large', src: urls.get(target.dataset.image), alt: '' }));
+    body.append(el('img', { class: 'page-large', src: pictures.get(target.dataset.image).url, alt: '' }));
+  }
+
+  // ---------- Images taken off the page ----------
+
+  const removedNow = () => {
+    const onSheet = new Set(readLines(sheet).map(({ image }) => image));
+    return [...pictures.keys()].filter((id) => !used.has(id) && !onSheet.has(id));
+  };
+  function countRemoved() {
+    if (gone) return;
+    const { length } = isVisitor() ? [] : removedNow();
+    removed.hidden = !length;
+    removed.textContent = `Removed images (${length})`;
+  }
+
+  function showRemoved() {
+    const { body, close } = openDialog({ title: 'Removed images' });
+    const list = el('ul', { class: 'page-removed' }, removedNow().map((id) => {
+      const item = el('li', {}, el('img', { src: pictures.get(id).url, alt: 'A removed image' }),
+        button('Put it back', () => {
+          const lines = readLines(sheet);
+          edit({ from: endOf(lines), to: endOf(lines) }, [{ image: id }]);
+          item.remove();
+          notify('Put back at the end of the page.');
+          if (!list.childElementCount) close();
+        }));
+      return item;
+    }));
+    body.append(el('p', { class: 'ui-text' }, `Images taken off this page are kept for at least ${KEPT} days.`), list);
   }
 
   sheet.addEventListener('click', (event) => {
+    if (event.detail === 3) onlyThisLine();
     const target = event.target.closest('figure');
     if (!isFigure(target)) return;
     if (event.target.closest('.page-remove')) remove(target);
     else if (event.target.closest('.page-open')) enlarge(target);
   });
 
+  // Three clicks select a line up to the start of the next one, and so over an image that follows it.
+  function onlyThisLine() {
+    const { from, to } = readSelection() ?? {};
+    if (from && to.line > from.line) getSelection().selectAllChildren(sheet.children[from.line]);
+  }
+
   // ---------- Writing ----------
 
   document.execCommand('defaultParagraphSeparator', false, 'p');
-  sheet.addEventListener('input', () => { typed = Date.now(); changed(PAUSE); });
+
+  let composing = false; // in the middle of an accent or of a word in another script
+  let before = null; // where the cursor stood before the change that is being made
+  let lastLetter = '';
+
+  function noteWriting(kind, letters) {
+    // A word at a time, each with the space behind it.
+    const { cursor } = history.now;
+    const moved = before && cursor && (before.line !== cursor.line || before.offset !== cursor.offset);
+    const fresh = moved || (kind === 'text' && (letters === '\n' || (/\s/.test(lastLetter) && /^\S/.test(letters))));
+    lastLetter = kind === 'text' ? letters.at(-1) ?? '' : '';
+    history.note(readLines(sheet), readCursor(), { before, kind, fresh });
+  }
+
+  sheet.addEventListener('compositionstart', () => {
+    before = readCursor();
+    composing = true;
+  });
+  sheet.addEventListener('compositionend', (event) => {
+    composing = false;
+    noteWriting('text', event.data || 'x');
+  });
+  sheet.addEventListener('input', (event) => {
+    typed = Date.now();
+    changed(PAUSE);
+    if (!event.isComposing) composing = false; // ended without a word of it
+    if (composing) return; // one step, once it is finished
+    const { inputType } = event;
+    if (inputType === 'insertParagraph') noteWriting('text', '\n');
+    else if (inputType === 'insertText') noteWriting('text', event.data ?? 'x');
+    else noteWriting(inputType?.startsWith('delete') ? inputType : null, '');
+  });
 
   sheet.addEventListener('beforeinput', (event) => {
-    if (event.inputType.startsWith('format')) event.preventDefault(); // plain words, no bold
+    const { inputType } = event;
+    if (inputType === 'historyUndo' || inputType === 'historyRedo') { // from a menu, or by shaking a phone
+      event.preventDefault();
+      if (!composing) step(inputType === 'historyUndo' ? 'undo' : 'redo');
+      return;
+    }
+    if (inputType.startsWith('format')) event.preventDefault(); // plain words, no bold
+    if (event.defaultPrevented || composing) return;
+    const where = readSelection();
+    before = where?.to ?? null;
+    if (!where || event.isComposing || !event.cancelable) return;
+    if (inputType === 'insertLineBreak') {
+      event.preventDefault();
+      edit(where, ['', '']);
+      return;
+    }
+    // Over images, browsers disagree about what is left. Here it is what was not selected.
+    if (!slice(where.lines, where.from, where.to).some(({ image }) => image)) return;
+    const letters = { insertText: [event.data ?? ''], insertParagraph: ['', ''] }[inputType]
+      ?? (inputType.startsWith('delete') ? [] : null);
+    if (!letters) return;
+    event.preventDefault();
+    edit(where, letters);
+    lastLetter = '';
   });
 
   // Next to an image, these keys take the image and not the line; and it can be put back.
@@ -278,7 +574,7 @@ export function createPage({ book: { images, words }, journalId, value, onchange
     while (block.parentNode !== sheet) block = block.parentNode;
     const back = event.key === 'Backspace';
     const beside = back ? block.previousSibling : block.nextSibling;
-    if (!isFigure(beside) || !beside.dataset.image) return;
+    if (!isFigure(beside) || !beside.dataset.image || pending.has(beside.dataset.image)) return;
     const between = document.createRange();
     between.selectNodeContents(block);
     if (back) between.setEnd(range.startContainer, range.startOffset);
@@ -288,64 +584,101 @@ export function createPage({ book: { images, words }, journalId, value, onchange
     remove(beside);
   });
 
-  sheet.addEventListener('paste', (event) => {
-    const data = event.clipboardData;
+  // ---------- Copying, pasting and dragging ----------
+
+  /** Puts lines on a clipboard: the words for everywhere, and which images for the pages here. */
+  function hand(data, lines) {
+    data.setData('text/plain', lines.filter((line) => typeof line === 'string').join('\n'));
+    data.setData('text/html', el('div', {}, lines.length === 1 && !lines[0].image ? el('span', { style: 'white-space:pre-wrap' }, lines) : lines.map((line) => (line.image
+      ? el('figure', { dataset: { image: line.image } })
+      : el('p', { style: 'white-space:pre-wrap;margin:0' }, line || el('br'))))).innerHTML);
+  }
+
+  function oncopy(event) {
+    const where = readSelection();
+    if (!where || getSelection().isCollapsed) return;
     event.preventDefault();
-    const html = data.getData('text/html');
-    const text = data.getData('text/plain');
-    const pictures = picturesIn(data);
-    // Spreadsheets hand over a picture of the cells beside their text: there the text is meant.
-    if (pictures.length && !(text.trim() && html)) {
-      add(pictures);
-      return;
-    }
-    // Something cut from this page, images and all, goes back in as it was.
+    hand(event.clipboardData, slice(where.lines, where.from, where.to));
+    if (event.type === 'cut') edit(where, []);
+  }
+  sheet.addEventListener('copy', oncopy);
+  sheet.addEventListener('cut', oncopy);
+
+  /**
+   * brought: see readData(). atEnd: words begin a line of their own. Resolves to 'images' or 'words', or
+   * to null when something could not be taken, which is said here.
+   */
+  async function takeIn(brought, where, { atEnd = false, ...options } = {}) {
+    const { html, text, files } = brought;
+    const apart = (lines) => (atEnd && typeof lines[0] === 'string' && where.to.offset ? ['', ...lines] : lines);
     if (html.includes('data-image=')) {
-      const parsed = new DOMParser().parseFromString(html, 'text/html');
-      const blocks = readPage(parsed.body);
-      if (blocks.some(({ image }) => urls.has(image))) {
-        const after = split();
-        after.before(...build(blocks.filter(({ image }) => !image || urls.has(image))));
-        placeCursor(after);
-        changed();
-        return;
-      }
+      const lines = readLines(new DOMParser().parseFromString(html, 'text/html').body);
+      if (lines.some(({ image }) => image)) return await putCopied(apart(lines), where, options) ? null : 'images';
     }
-    if (text) document.execCommand('insertText', false, text.replace(/\r\n?/g, '\n'));
-    else if (html) notify('That could not be pasted. Copy the image itself and try again.', { error: true });
+    if (files.length && !meansWords(brought)) return await add(files, where, options) ? null : 'images';
+    if (text) {
+      edit(where, apart(text.replace(/\r\n?/g, '\n').split('\n')), options);
+      sayLeftOut(brought);
+      return 'words';
+    }
+    if (html) notify('That could not be pasted. Copy the image itself and try again.', { error: true });
+    return null;
+  }
+
+  sheet.addEventListener('paste', (event) => {
+    event.preventDefault();
+    takeIn(readData(event.clipboardData), whereNow());
   });
 
-  let inside = false; // something of the sheet's own is being dragged; the browser moves it
-  sheet.addEventListener('dragstart', () => { inside = true; });
-  sheet.addEventListener('dragend', () => { inside = false; });
+  let dragged = null; // what of the sheet's own is being dragged: { lines, from, to }
+  sheet.addEventListener('dragstart', (event) => {
+    dragged = getSelection().isCollapsed ? null : readSelection();
+    if (dragged) hand(event.dataTransfer, slice(dragged.lines, dragged.from, dragged.to));
+  });
+  sheet.addEventListener('dragend', () => { dragged = null; });
   sheet.addEventListener('dragover', (event) => {
-    if (inside) return;
+    if (dragged) return;
     event.preventDefault();
     sheet.classList.add('is-over');
   });
   sheet.addEventListener('dragleave', () => sheet.classList.remove('is-over'));
+
+  function placeUnder({ clientX, clientY }) {
+    const range = document.caretRangeFromPoint?.(clientX, clientY);
+    const spot = range ? { node: range.startContainer, offset: range.startOffset } : null;
+    const found = spot ?? (({ offsetNode, offset } = {}) => ({ node: offsetNode, offset }))(document.caretPositionFromPoint?.(clientX, clientY) ?? {});
+    if (!found.node || !sheet.contains(found.node)) return null;
+    const lines = readLines(sheet, [found]);
+    return found.at ? { lines, from: found.at, to: found.at } : null;
+  }
+
   sheet.addEventListener('drop', (event) => {
     sheet.classList.remove('is-over');
-    if (inside) return;
     event.preventDefault();
-    let at = document.caretRangeFromPoint?.(event.clientX, event.clientY) ?? undefined;
-    if (at && !sheet.contains(at.startContainer)) at = undefined;
-    const pictures = picturesIn(event.dataTransfer);
-    if (pictures.length) {
-      add(pictures, at);
+    const spot = placeUnder(event);
+    if (dragged) {
+      if (spot) move(dragged, spot.to);
+      dragged = null;
       return;
     }
-    const text = event.dataTransfer.getData('text/plain');
-    if (!text) return;
-    sheet.focus({ preventScroll: true });
-    if (at) {
-      getSelection().removeAllRanges();
-      getSelection().addRange(at);
-    }
-    document.execCommand('insertText', false, text);
+    takeIn(readData(event.dataTransfer), spot ?? whereNow(), { focus: true });
   });
 
-  draw(value.filter(({ image }) => !image)); // the words at once, the images as soon as they are read
+  /** Something of the page to another place on it, as one step. The later of the two goes first. */
+  function move({ lines, from, to }, spot) {
+    if (!isBefore(spot, from) && !isBefore(to, spot)) return; // onto itself
+    const piece = slice(lines, from, to);
+    const over = isBefore(to, spot);
+    const once = over ? replace(lines, spot, spot, piece) : replace(lines, from, to, []);
+    const next = over ? replace(once.lines, from, to, []) : replace(once.lines, spot, spot, piece);
+    draw(next.lines);
+    sheet.focus({ preventScroll: true });
+    placeCursor(next.cursor);
+    history.note(readLines(sheet), next.cursor, { before: to });
+    changed();
+  }
+
+  draw(toLines(value.filter(({ image }) => !image))); // the words at once, the images as soon as they are read
   sheet.contentEditable = 'false';
   // A visitor can read, select and copy the page. The gate answers whoever begins to write.
   const allow = () => {
@@ -356,33 +689,53 @@ export function createPage({ book: { images, words }, journalId, value, onchange
   let forget = () => {};
   const ready = load().catch((error) => notify(error.message, { error: true })).then(() => {
     if (gone) return;
-    draw(JSON.parse(shown));
+    draw(toLines(JSON.parse(shown)));
     allow();
+    countRemoved();
     forget = onAccount(allow);
   });
 
   return {
     node,
     ready,
-    /** From another tab or another device. Resolves to true if the sheet now shows it. */
+    /**
+     * What was pasted elsewhere on the day. It goes where the cursor was left, or else at the end, and
+     * the focus stays where it is.
+     */
+    async take(brought) {
+      await ready;
+      if (gone) return;
+      const taken = await takeIn(brought, whereNow(), { atEnd: !readSelection() && !resume, focus: false });
+      if (taken && !gone) notify(taken === 'images' ? 'Added to the page.' : 'Pasted on the page.');
+    },
+    /** From another tab or another device. Resolves to true once all of it is on the sheet. */
     async set(blocks) {
       const next = JSON.stringify(blocks);
       if (next === shown) return true;
-      if (adding) return false;
+      if (pending.size) return false;
       const before = shown;
       await load();
-      if (gone || adding || shown !== before) return false; // written on meanwhile; asked again once that is stored
-      if (isWriting() && Date.now() - typed < STILL) {
+      if (gone || pending.size || shown !== before) return false; // written on meanwhile; asked again once that is stored
+      if (isWriting() && (composing || Date.now() - typed < STILL)) {
         // In the middle of a sentence nothing may move, so only what is new is put at the end.
-        const extra = joinPages(readPage(sheet), blocks).slice(readPage(sheet).length);
-        if (extra.length) sheet.append(...build(extra));
+        const extra = toLines(joinPages(blocksNow(), blocks).slice(blocksNow().length));
+        if (extra.length) {
+          sheet.append(...extra.map((line) => (typeof line === 'string' ? paragraph(line) : figure(line.image))));
+          for (const { image } of extra) if (image) used.add(image);
+          settle();
+          history.extend((lines) => pad([...lines, ...extra]).lines, readLines(sheet));
+        }
         changed();
-        return false;
+        return true;
       }
-      const cursor = isWriting() ? readCursor() : null;
+      const cursor = readCursor();
       shown = next;
-      draw(blocks);
-      if (cursor) restoreCursor(cursor);
+      used = new Set(blocks.flatMap(({ image }) => image ?? []));
+      for (const id of used) seen.add(id);
+      draw(toLines(blocks));
+      history.reset(readLines(sheet));
+      countRemoved();
+      if (cursor) placeCursor(cursor);
       return true;
     },
     /** Images whose bytes have come in since the page was drawn. */
@@ -392,20 +745,20 @@ export function createPage({ book: { images, words }, journalId, value, onchange
       if (gone) return;
       for (const missing of sheet.querySelectorAll('.page-missing')) {
         const target = missing.closest('figure');
-        if (urls.has(target.dataset.image)) target.replaceChildren(...picture(target.dataset.image));
+        if (pictures.has(target.dataset.image)) target.replaceChildren(...picture(target.dataset.image));
       }
     },
-    idle: () => (adding ? new Promise((resolve) => { waiting.push(resolve); }) : Promise.resolve()),
+    idle: async () => { while (busy.size) await Promise.all(busy); },
     async tidy(blocks) {
-      const used = new Set(blocks.map(({ image }) => image));
-      for (const { id, createdAt } of await images.list({ journalId, tradeId: null })) {
-        if (!used.has(id) && createdAt < Date.now() - RECENT) await images.remove(id);
-      }
+      const own = await images.list({ journalId, tradeId: null });
+      const long = longUnused(own, new Set(blocks.map(({ image }) => image)));
+      if (long.length) await images.removeUnused(journalId, long, Date.now() - KEPT * DAY);
     },
     destroy() {
       gone = true;
       forget();
-      for (const url of urls.values()) URL.revokeObjectURL(url);
+      document.removeEventListener('keydown', onkeydown);
+      for (const { url } of pictures.values()) URL.revokeObjectURL(url);
     },
   };
 }

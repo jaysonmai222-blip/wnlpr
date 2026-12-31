@@ -107,6 +107,52 @@ const paste = (page, things) => page.evaluate(async ({ image, text, html }) => {
 const imagesOf = (page, date) => inStore(page, async ({ journals, images }, day) => (
   (await images.list({ journalId: (await journals.byDate(day)).id })).length), date);
 
+// ---------- With the browser's own clipboard and keys ----------
+
+const CLIPBOARD = { permissions: ['clipboard-read', 'clipboard-write'] };
+const keys = async (page, ...all) => { for (const key of all) await page.keyboard.press(key); };
+const chartOnClipboard = (page, colour = 'red', more = {}) => page.evaluate(async ([fill, others]) => {
+  const canvas = Object.assign(document.createElement('canvas'), { width: 300, height: 120 });
+  const pen = canvas.getContext('2d');
+  pen.fillStyle = fill;
+  pen.fillRect(0, 0, 300, 120);
+  const png = await new Promise((resolve) => { canvas.toBlob(resolve, 'image/png'); });
+  const items = Object.fromEntries(Object.entries(others).map(([type, text]) => [type, new Blob([text], { type })]));
+  await navigator.clipboard.write([new ClipboardItem({ 'image/png': png, ...items })]);
+}, [colour, more]);
+const textOnClipboard = (page, text) => page.evaluate((words_) => navigator.clipboard.writeText(words_), text);
+const idsOn = async (page, date) => (await stored(page, date)).page.flatMap(({ image }) => image ?? []);
+const idle = (page) => page.waitForFunction(() => !document.querySelector('.page-figure.is-adding'), null, { timeout: 5000 });
+const stands = (page, date, wanted) => becomes(async () => words(await stored(page, date)), wanted);
+const notice = (page, text) => page.locator('.ui-notice', { hasText: text }).waitFor({ timeout: 5000 });
+const goTo = async (page, hash) => {
+  await page.evaluate((next) => {
+    window.before = document.querySelector('.journal-day');
+    location.hash = next;
+  }, hash);
+  await until(page, () => !window.before?.isConnected && document.querySelector('.journal-day'));
+  await writable(page);
+};
+const allDecoded = (page, n) => until(page, (wanted) => {
+  const all = [...document.querySelectorAll('.page-sheet figure img')];
+  return all.length === wanted && all.every((img) => img.naturalWidth === 300);
+}, n);
+
+/** A day with a line, a red chart and another line, written with the keyboard. */
+async function charted(options = {}) {
+  const page = await open('#journal/2026-12-10', { days: [{ date: '2026-12-10' }, { date: '2026-12-11' }], ...CLIPBOARD, ...options });
+  await writable(page);
+  await sheet(page).focus();
+  await page.keyboard.type('First line');
+  await chartOnClipboard(page);
+  await keys(page, 'Control+v');
+  await page.locator('.page-sheet figure img').waitFor();
+  await page.keyboard.type('after chart');
+  await stands(page, '2026-12-10', 'First line|[image]|after chart');
+  return page;
+}
+const PHONE = { size: [390, 844], hasTouch: true, isMobile: true };
+
 // Of the page and of everything it scrolls.
 const overflow = (page) => page.evaluate(() => {
   const sheet = document.querySelector('.shell-sheet');
@@ -509,6 +555,354 @@ const tests = {
     await becomes(async () => words(await stored(page, '2026-12-10')), 'Chart|[image]|');
     assert.equal(await imagesOf(page, '2026-12-10'), 1);
     assert.deepEqual(page.errors, []);
+  },
+
+  async 'cutting and pasting across an image keeps it, on a desktop and a phone'() {
+    for (const options of [{}, PHONE]) {
+      const page = await charted(options);
+      const [id] = await idsOn(page, '2026-12-10');
+      await keys(page, 'Control+a', 'Control+x');
+      await stands(page, '2026-12-10', '');
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'First line\nafter chart', 'no stray words');
+      await keys(page, 'Control+v');
+      await stands(page, '2026-12-10', 'First line|[image]|after chart');
+      assert.deepEqual(await idsOn(page, '2026-12-10'), [id], 'the same image, not a second one');
+      // From the middle of one line to the middle of another.
+      await keys(page, 'Control+Home', 'ArrowRight', 'ArrowRight', 'Shift+ArrowDown', 'Shift+ArrowDown', 'Control+x');
+      await until(page, () => !document.querySelector('.page-sheet figure'));
+      await keys(page, 'Control+v');
+      await stands(page, '2026-12-10', 'First line|[image]|after chart');
+      await pill(page, 'saved');
+      await page.reload();
+      await writable(page);
+      await stands(page, '2026-12-10', 'First line|[image]|after chart');
+      await allDecoded(page, 1);
+      assert.deepEqual(await overflow(page), { by: 0, wide: [] });
+      assert.deepEqual(page.errors, []);
+    }
+  },
+
+  async 'an image copied to another day or a backtest is a record of its own there'() {
+    const page = await charted();
+    const id = await inStore(page, async ({ backtestBook }) => (await backtestBook.journals.create({})).id);
+    await keys(page, 'Control+a', 'Control+c');
+    await goTo(page, '#journal/2026-12-11');
+    await sheet(page).focus();
+    await keys(page, 'Control+v');
+    await stands(page, '2026-12-11', 'First line|[image]|after chart');
+    await goTo(page, `#backtest/${id}`);
+    await page.locator('.page-sheet').focus();
+    await keys(page, 'Control+v');
+    await allDecoded(page, 1);
+    // Out of the backtest again, and back on the first day a second time.
+    await keys(page, 'Control+a', 'Control+c');
+    await goTo(page, '#journal/2026-12-10');
+    await allDecoded(page, 1);
+    await sheet(page).focus();
+    await keys(page, 'Control+End', 'Enter', 'Control+v');
+    await stands(page, '2026-12-10', 'First line|[image]|after chart\nFirst line|[image]|after chart');
+    const [first, second] = await idsOn(page, '2026-12-10');
+    const [other] = await idsOn(page, '2026-12-11');
+    assert.equal(new Set([first, second, other]).size, 3);
+    // Neither depends on the day it came from.
+    await inStore(page, async ({ journals }) => journals.remove((await journals.byDate('2026-12-10')).id));
+    await goTo(page, '#journal/2026-12-11');
+    await allDecoded(page, 1);
+    await goTo(page, `#backtest/${id}`);
+    await allDecoded(page, 1);
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'one image pasted twice is two, and an image from outside is not believed'() {
+    const page = await charted();
+    await keys(page, 'Control+a', 'Control+c', 'Control+End', 'Control+v', 'Control+v');
+    await allDecoded(page, 3);
+    await becomes(async () => String((await idsOn(page, '2026-12-10')).length), '3');
+    assert.equal(new Set(await idsOn(page, '2026-12-10')).size, 3);
+    await page.locator('.page-figure').first().hover();
+    await page.getByRole('button', { name: 'Remove image' }).first().click();
+    await becomes(async () => String((await idsOn(page, '2026-12-10')).length), '2');
+    await pill(page, 'saved');
+    await page.reload();
+    await writable(page);
+    await allDecoded(page, 2);
+    await sheet(page).focus();
+    await keys(page, 'Control+End', 'Enter');
+    await paste(page, { text: 'Hello', html: '<p>Hello</p><figure data-image="made-up"><button>Remove</button></figure><p>there</p>' });
+    await notice(page, 'it is not in this browser');
+    await until(page, () => /Hello\n*.*there$/s.test(document.querySelector('.page-sheet').innerText.trim()));
+    assert.ok(!(await idsOn(page, '2026-12-10')).includes('made-up'));
+    assert.ok(!/Remove/.test(words(await stored(page, '2026-12-10'))));
+    assert.equal((await idsOn(page, '2026-12-10')).length, 2);
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'an image taken off the page is kept for a month, and can be put back'() {
+    const page = await charted();
+    const later = (days) => page.evaluate((n) => {
+      window.realNow ??= Date.now;
+      Date.now = () => window.realNow() + n * 86400000;
+    }, days);
+    const leave = async () => {
+      await page.getByRole('button', { name: 'All journals' }).click();
+      await wall(page);
+      await page.waitForTimeout(250);
+    };
+    const back = () => goTo(page, '#journal/2026-12-10');
+    await later(2);
+    await keys(page, 'Control+a', 'Delete');
+    await stands(page, '2026-12-10', '');
+    await leave();
+    assert.equal(await imagesOf(page, '2026-12-10'), 1);
+    await back();
+    // It counts for nothing meanwhile.
+    await page.getByRole('button', { name: 'Delete this journal' }).click();
+    await page.getByRole('dialog').getByText('Thursday, December 10, 2026 will be deleted.').waitFor();
+    await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('button', { name: 'Removed images (1)' }).click();
+    await page.getByRole('dialog', { name: 'Removed images' }).getByRole('button', { name: 'Put it back' }).click();
+    await allDecoded(page, 1);
+    await becomes(async () => String((await idsOn(page, '2026-12-10')).length), '1');
+    assert.equal(await page.getByText('Removed images').count() && await page.getByText('Removed images').isVisible(), false);
+    // Taken off again: the month begins anew, whatever was noted before.
+    await sheet(page).focus();
+    await keys(page, 'Control+a', 'Delete');
+    await stands(page, '2026-12-10', '');
+    await later(31);
+    await leave();
+    assert.equal(await imagesOf(page, '2026-12-10'), 1, 'noted 29 days ago, put back since');
+    await later(60);
+    await back();
+    await leave();
+    assert.equal(await imagesOf(page, '2026-12-10'), 1);
+    await later(62);
+    await back();
+    await leave();
+    assert.equal(await imagesOf(page, '2026-12-10'), 0);
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'an unused image is not cleared away if another tab has it on the page'() {
+    const page = await charted();
+    const left = await inStore(page, async ({ journals, images }) => {
+      const { id, page: blocks } = await journals.byDate('2026-12-10');
+      const image = blocks.find((block) => block.image).image;
+      const soon = Date.now() + 1000;
+      await images.removeUnused(id, [image], soon);
+      const shown = (await images.list({ journalId: id })).length;
+      const [record] = await images.list({ journalId: id });
+      await journals.update(id, { page: [{ text: 'without' }] });
+      await images.removeUnused(id, [image], record.updatedAt - 1); // touched since
+      const touched = (await images.list({ journalId: id })).length;
+      await images.removeUnused(id, [image], soon);
+      const cleared = (await images.list({ journalId: id })).length;
+      await images.keep(record); // an undo in a tab that still had it
+      return [shown, touched, cleared, (await images.get(image)).blob.size === record.blob.size];
+    });
+    assert.deepEqual(left, [1, 1, 0, true]);
+  },
+
+  async 'words that an image was pasted over come back'() {
+    const page = await charted();
+    await keys(page, 'Control+Home', 'Shift+End');
+    await chartOnClipboard(page, 'blue');
+    await keys(page, 'Control+v');
+    await stands(page, '2026-12-10', '|[image]||[image]|after chart');
+    await keys(page, 'Control+z');
+    await stands(page, '2026-12-10', 'First line|[image]|after chart');
+    // Something that is no image takes nothing with it.
+    await keys(page, 'Control+a');
+    await page.evaluate(() => {
+      const data = new DataTransfer();
+      data.items.add(new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' }));
+      document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await notice(page, 'Only PNG, JPEG, WebP and GIF');
+    await stands(page, '2026-12-10', 'First line|[image]|after chart');
+    // The button adds beside what is selected.
+    await keys(page, 'Control+Home', 'Shift+End');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    await page.locator('.page-foot input').setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: png });
+    await stands(page, '2026-12-10', 'First line|[image]||[image]|after chart');
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'undo and redo go word by word, over images too, with the cursor in its place'() {
+    const page = await charted();
+    const shows = (wanted) => becomes(() => drawn(page), wanted);
+    await keys(page, 'Control+z');
+    await shows('First line|[image]|after ');
+    await keys(page, 'Control+z', 'Control+z');
+    await shows('First line');
+    await keys(page, 'Control+z');
+    await shows('First ');
+    await keys(page, 'Control+z', 'Control+z', 'Control+z'); // one more than there are
+    await shows('');
+    await stands(page, '2026-12-10', '');
+    await keys(page, 'Control+Shift+z', 'Control+y', 'Control+y', 'Control+y', 'Control+Shift+z', 'Control+y');
+    await shows('First line|[image]|after chart');
+    await stands(page, '2026-12-10', 'First line|[image]|after chart');
+    await allDecoded(page, 1);
+    // The cursor is where it was, so writing goes on there.
+    await keys(page, 'Control+Home', 'End');
+    await page.keyboard.type(' of all');
+    await keys(page, 'Control+z');
+    await page.keyboard.type('!');
+    await shows('First line of !|[image]|after chart'.replace('of ', 'of '));
+    // Removed with its button, and put back with the keyboard.
+    await page.locator('.page-figure').hover();
+    await page.getByRole('button', { name: 'Remove image' }).click();
+    await stands(page, '2026-12-10', 'First line of !\nafter chart');
+    await keys(page, 'Control+z');
+    await stands(page, '2026-12-10', 'First line of !|[image]|after chart');
+    // Written over everything, and undone by the browser's own menu.
+    await sheet(page).focus();
+    await keys(page, 'Control+a');
+    await page.keyboard.type('x');
+    await stands(page, '2026-12-10', 'x');
+    await page.evaluate(() => document.querySelector('.page-sheet').dispatchEvent(
+      new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true })));
+    await stands(page, '2026-12-10', 'First line of !|[image]|after chart');
+    await page.evaluate(() => document.querySelector('.page-sheet').dispatchEvent(
+      new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true })));
+    await stands(page, '2026-12-10', 'x');
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'an undo never takes back what another tab wrote'() {
+    const page = await charted();
+    const elsewhere = (add) => inStore(page, async ({ journals }, line) => {
+      const day = await journals.byDate('2026-12-10');
+      await journals.update(day.id, { page: [...day.page, { image: 'far-away' }, { text: line }] }, { seen: day.page });
+    }, add);
+    await page.keyboard.type(' mine');
+    await stands(page, '2026-12-10', 'First line|[image]|after chart mine');
+    await elsewhere('Theirs'); // in the middle of writing: added at the end
+    await until(page, () => /Theirs$/.test(document.querySelector('.page-sheet').textContent));
+    await keys(page, 'Control+z');
+    await becomes(async () => (await drawn(page)).replace('chart ', 'chart'), 'First line|[image]|after chart|[image]|Theirs');
+    await becomes(async () => words(await stored(page, '2026-12-10')).replace('chart ', 'chart'), 'First line|[image]|after chart|[image]|Theirs');
+    // While nothing is being written, the page is drawn anew, and there is nothing older to go back to.
+    await pill(page, 'saved');
+    await page.waitForTimeout(4200);
+    await inStore(page, async ({ journals }) => journals.update((await journals.byDate('2026-12-10')).id, { page: [{ text: 'All theirs' }] }));
+    await becomes(() => drawn(page), 'All theirs');
+    await keys(page, 'Control+z');
+    await page.waitForTimeout(200);
+    assert.equal(await drawn(page), 'All theirs');
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'a word composed in another script is one step'() {
+    const page = await open('#journal/2026-12-10', { days: [{ date: '2026-12-10' }] });
+    await writable(page);
+    await sheet(page).focus();
+    await page.keyboard.type('One ');
+    const ime = await page.context().newCDPSession(page);
+    for (const text of ['に', 'にほ', 'にほん']) await ime.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+    await keys(page, 'Control+z'); // not in the middle of it
+    await ime.send('Input.insertText', { text: '日本' });
+    await becomes(() => drawn(page), 'One 日本');
+    await stands(page, '2026-12-10', 'One 日本');
+    await keys(page, 'Control+z');
+    await becomes(() => drawn(page), 'One ');
+    await keys(page, 'Control+y');
+    await becomes(() => drawn(page), 'One 日本');
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'what is pasted on arrival goes to the page, on a desktop and a phone'() {
+    for (const options of [{}, PHONE]) {
+      const page = await open('#journal/2026-12-10', { days: [{ date: '2026-12-10', page: [{ text: 'There' }] }], ...CLIPBOARD, ...options });
+      await chartOnClipboard(page);
+      await keys(page, 'Control+v');
+      await notice(page, 'Added to the page.');
+      await stands(page, '2026-12-10', 'There|[image]|');
+      assert.ok(await page.evaluate(() => document.activeElement.matches('.shell-main')), 'the focus stays');
+      await textOnClipboard(page, 'One\nTwo');
+      await keys(page, 'Control+v');
+      await notice(page, 'Pasted on the page.');
+      await keys(page, 'Control+v');
+      await stands(page, '2026-12-10', 'There|[image]|One\nTwo\nOne\nTwo');
+      assert.deepEqual(page.errors, []);
+    }
+  },
+
+  async 'a paste in a field or a dialog is left to it, and a picture left out is mentioned'() {
+    const page = await open('#journal/2026-12-10', { days: [{ date: '2026-12-10' }], ...CLIPBOARD });
+    await writable(page);
+    await money(page).focus();
+    await textOnClipboard(page, '350');
+    await keys(page, 'Control+v');
+    assert.equal(await money(page).inputValue(), '350');
+    await chartOnClipboard(page);
+    await keys(page, 'Control+v');
+    await notice(page, 'Only words go in this field');
+    // A table: its words, and word of the picture beside them.
+    await sheet(page).focus();
+    await chartOnClipboard(page, 'red', { 'text/plain': 'a\tb', 'text/html': '<table><tr><td>a</td><td>b</td></tr></table>' });
+    await keys(page, 'Control+v');
+    await notice(page, 'The words were pasted and the picture left out.');
+    await becomes(async () => words(await stored(page, '2026-12-10')).replace(/\s/g, ' '), 'a b');
+    await page.getByRole('button', { name: 'Delete this journal' }).click();
+    await page.getByRole('dialog').waitFor();
+    await keys(page, 'Control+v');
+    await page.waitForTimeout(200);
+    assert.equal(await imagesOf(page, '2026-12-10'), 0);
+    assert.equal((await drawn(page)).replace(/\s/g, ' '), 'a b');
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'an image dragged along with words moves with them'() {
+    const page = await charted();
+    const ids = await idsOn(page, '2026-12-10');
+    await keys(page, 'Control+End', 'Enter');
+    await page.keyboard.type('The end');
+    // The first line and the image, taken by the first line and let go behind the last.
+    await keys(page, 'Control+Home', 'Shift+ArrowDown');
+    await page.evaluate(() => {
+      const [first, , after] = document.querySelector('.page-sheet').children;
+      getSelection().setBaseAndExtent(first.firstChild, 0, after.firstChild, 0);
+    });
+    const at = (n, end) => page.evaluate(([i, last]) => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector('.page-sheet').children[i]);
+      const box = range.getBoundingClientRect();
+      return [last ? box.right - 1 : box.left + 12, box.top + box.height / 2];
+    }, [n, end]);
+    await page.mouse.move(...await at(0));
+    await page.mouse.down();
+    const [x, y] = await at(3, true);
+    await page.mouse.move(x, y - 20, { steps: 4 });
+    await page.mouse.move(x, y, { steps: 4 });
+    await page.mouse.up();
+    await stands(page, '2026-12-10', 'after chart\nThe endFirst line|[image]|');
+    assert.deepEqual(await idsOn(page, '2026-12-10'), ids);
+    await keys(page, 'Control+z');
+    await stands(page, '2026-12-10', 'First line|[image]|after chart\nThe end');
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'the export is fetched when it is wanted, and says so if it cannot be'() {
+    // The page of a backtest by itself, since the wall may bring the export along.
+    const context = await browser.newContext();
+    contexts.push(context);
+    const page = await context.newPage();
+    const asked = [];
+    page.on('request', (request) => asked.push(new URL(request.url()).pathname));
+    await page.route('**/blank', (route) => route.fulfill({ contentType: 'text/html', body: '<title>blank</title>' }));
+    await page.route('**/journal/export.js', (route) => route.abort());
+    await page.goto(`${address}blank`);
+    await page.evaluate(async () => {
+      const [{ createDay }, { BACKTEST }] = await Promise.all(['day', 'books'].map((name) => import(`/js/sections/journal/${name}.js`)));
+      const journal = await BACKTEST.journals.create({});
+      const day = createDay({ book: BACKTEST, journal, number: 1, blocks: [] });
+      document.body.append(day.node);
+    });
+    await page.waitForTimeout(200);
+    assert.ok(!asked.includes('/js/sections/journal/export.js'));
+    await page.getByRole('button', { name: 'Export this backtest' }).click();
+    await notice(page, 'The export could not be opened.');
   },
 
   async 'nothing sticks out at any size'() {
