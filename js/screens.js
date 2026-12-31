@@ -1,6 +1,6 @@
 // From the entrance to the dashboard: entrance -> descending -> dashboard, one way, once.
 // The current screen is kept on <html data-screen>. Whatever breaks on the way down,
-// the visitor still arrives.
+// the visitor still arrives; only without a dashboard to arrive at do they stay.
 
 const ARRIVAL = 2600; // the entrance has settled by now, so heavy work cannot make it stutter
 const FADE = 350; // the plain cross-fade, when the descent is unwanted or unavailable
@@ -89,7 +89,7 @@ export function createScreens({ scene, landing }) {
   function reveal(instant) {
     if (revealed && !instant) return revealed;
     revealed = dashboard // asked again at once, it finishes a reveal under way
-      .then((board) => board?.reveal({ instant }))
+      .then((board) => board.reveal({ instant }))
       .catch((error) => note('the dashboard could not be revealed.', error));
     return revealed;
   }
@@ -97,7 +97,10 @@ export function createScreens({ scene, landing }) {
   /** Resolves to true once the scene is gone, or false if it still has to be faded out. */
   async function descend() {
     const calmed = new Promise((resolve) => {
-      reducedMotion.addEventListener('change', () => resolve(false), { once: true });
+      reducedMotion.addEventListener('change', () => {
+        resolve(false);
+        descent?.stop?.(); // the picture stands still while it fades
+      }, { once: true });
     });
     try {
       makeDescent(await Promise.race([
@@ -132,6 +135,10 @@ export function createScreens({ scene, landing }) {
   async function enter() {
     if (root.dataset.screen !== 'entrance') return;
     root.dataset.screen = 'descending';
+    if (!(await dashboard)) { // nowhere to go: better the entrance than bare paper
+      root.dataset.screen = 'entrance';
+      return;
+    }
     button.style.animation = 'none'; // pressed during its arrival, it must not fade in again
     scene.inert = true;
     section.inert = true;

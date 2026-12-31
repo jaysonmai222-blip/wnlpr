@@ -15,6 +15,8 @@ const DROOPING = [
 const HEAVY = [
   { shoots: 6, points: [[0, 0.66, 0.15], [0.22, 0.52, 0.12], [0.38, 0.58, 0.094], [0.56, 0.4, 0.066], [0.7, 0.43, 0.036], [0.84, 0.26, 0.014], [0.97, 0.22, 0.002]] },
 ];
+// The same limb with few twigs, for when it is seen out of focus.
+const BLURRED = [{ ...HEAVY[0], shoots: 2 }];
 const STANDING = [
   { shoots: 7, points: [[0.4, 0.62, 0.034], [0.52, 0.56, 0.026], [0.6, 0.575, 0.02], [0.74, 0.5, 0.012], [0.92, 0.49, 0.002]] },
   { shoots: 6, points: [[0.44, 0.36, 0.03], [0.32, 0.29, 0.022], [0.24, 0.3, 0.015], [0.1, 0.22, 0.003]] },
@@ -24,34 +26,66 @@ const STANDING = [
 // at: when it goes by, as a part of the whole move. d: how far off it is just then, where 1
 // is the distance the tree is seen from on landing. x: where its outer edge is then, as a
 // fraction of the screen beyond the side it grows from. size is in brush lengths.
+// soft: so near that the eye, set on what lies further off, sees only a blurred dark shape.
 const WIDE = [
-  { limbs: STANDING, seed: 210, at: 0.43, d: 2.1, side: -1, x: -0.02, y: 0.5, size: [0.85, 2.3], wash: 0.2, ends: true },
+  { limbs: BLURRED, seed: 171, at: 0.335, d: 0.42, side: 1, x: 0.1, size: [1.3, 0.95], y: 0.5, soft: true },
+  { limbs: BLURRED, seed: 186, at: 0.45, d: 0.34, side: -1, x: 0.3, size: [1.5, 1.05], y: 0.5, soft: true },
+  { limbs: STANDING, seed: 210, at: 0.4, d: 2.1, side: -1, x: -0.02, y: 0.5, size: [0.85, 2.3], wash: 0.2, ends: true },
   { limbs: REACHING, seed: 120, at: 0.36, d: 1.2, side: -1, x: 0.14, size: [0.98, 0.66], y: 0.5 },
-  { limbs: DROOPING, seed: 131, at: 0.5, d: 1.5, side: 1, x: 0.12, size: [0.92, 0.7], y: 0.5, wash: 0.6 },
-  { limbs: HEAVY, seed: 142, at: 0.53, d: 0.72, side: -1, x: 0.2, size: [1.05, 0.8], y: 0.5 },
-  { limbs: REACHING, seed: 153, at: 0.62, d: 1.15, side: 1, x: 0.16, size: [0.9, 0.62], y: 0.5 },
+  { limbs: DROOPING, seed: 131, at: 0.47, d: 1.5, side: 1, x: 0.12, size: [0.92, 0.7], y: 0.5, wash: 0.6 },
+  { limbs: HEAVY, seed: 142, at: 0.51, d: 0.72, side: -1, x: 0.2, size: [1.05, 0.8], y: 0.5 },
+  { limbs: REACHING, seed: 153, at: 0.56, d: 0.95, side: 1, x: 0.16, size: [0.9, 0.62], y: 0.5 },
 ];
 const NARROW = [
-  { limbs: STANDING, seed: 210, at: 0.43, d: 2.1, side: -1, x: 0.2, y: 0.5, size: [0.62, 1.9], wash: 0.2, ends: true },
+  { limbs: BLURRED, seed: 171, at: 0.335, d: 0.42, side: 1, x: 0.35, size: [0.95, 0.75], y: 0.5, soft: true },
+  { limbs: BLURRED, seed: 186, at: 0.45, d: 0.34, side: -1, x: 0.6, size: [1.1, 0.85], y: 0.5, soft: true },
+  { limbs: STANDING, seed: 210, at: 0.4, d: 2.1, side: -1, x: 0.2, y: 0.5, size: [0.62, 1.9], wash: 0.2, ends: true },
   { limbs: REACHING, seed: 120, at: 0.36, d: 1.2, side: -1, x: 0.34, size: [0.72, 0.5], y: 0.5 },
-  { limbs: DROOPING, seed: 131, at: 0.49, d: 1.5, side: 1, x: 0.3, size: [0.66, 0.52], y: 0.5, wash: 0.6 },
-  { limbs: HEAVY, seed: 142, at: 0.54, d: 0.72, side: -1, x: 0.45, size: [0.78, 0.62], y: 0.5 },
-  { limbs: REACHING, seed: 153, at: 0.63, d: 1.15, side: 1, x: 0.36, size: [0.66, 0.46], y: 0.5 },
+  { limbs: DROOPING, seed: 131, at: 0.47, d: 1.5, side: 1, x: 0.3, size: [0.66, 0.52], y: 0.5, wash: 0.6 },
+  { limbs: HEAVY, seed: 142, at: 0.52, d: 0.72, side: -1, x: 0.45, size: [0.78, 0.62], y: 0.5 },
+  { limbs: REACHING, seed: 153, at: 0.57, d: 0.95, side: 1, x: 0.36, size: [0.66, 0.46], y: 0.5 },
 ];
 
 const turned = (limb) => ({ ...limb, points: limb.points.map(([x, y, t]) => [1 - x, y, t]) });
 
 /** Branches, furthest first. Positions are in screen px at the moment each goes by. */
 export function paintBranches({ w, h, unit, narrow, dpr }, sprites) {
-  return (narrow ? NARROW : WIDE).map(({ limbs, seed, at, d, side, x, y, size, wash = 1, ends }) => {
+  return (narrow ? NARROW : WIDE).map(({ limbs, seed, at, d, side, x, y, size, wash = 1, ends, soft }) => {
     const sw = Math.round(size[0] * unit);
     const sh = Math.round(size[1] * unit);
     // Pale wood is soft by nature and needs less.
-    const fine = Math.min(dpr, wash < 0.5 ? 1 : 1.5);
-    const canvas = paintSpray({ w: sw, h: sh, unit, dpr: fine }, side < 0 ? limbs : limbs.map(turned), { seed, wash, sprites });
+    const fine = soft ? 0.3 : Math.min(dpr, wash < 0.5 ? 1 : 1.5);
+    let canvas = paintSpray({ w: sw, h: sh, unit, dpr: fine }, side < 0 ? limbs : limbs.map(turned), { seed, wash, sprites });
     if (ends) loseEnds(canvas);
-    return { canvas, at, d, x: side < 0 ? -x * w : w * (1 + x) - sw, y: h * y - sh / 2, w: sw, h: sh };
+    if (soft) canvas = soften(canvas);
+    return { canvas, close: soft, at, d, x: side < 0 ? -x * w : w * (1 + x) - sw, y: h * y - sh / 2, w: sw, h: sh };
   });
+}
+
+/** Out of focus, and drawn out along the fall. Done by hand: Safari has no canvas filter. */
+function soften(sharp) {
+  const w = Math.ceil(sharp.width / 2);
+  const h = Math.ceil(sharp.height / 2);
+  const across = smear(sharp, w, h, 4, 1, 0);
+  const canvas = smear(across, w, h, 9, 0, 1);
+  sharp.width = across.width = 0;
+  return canvas;
+}
+
+/** One way at a time: fewer, stronger layers, so faint ink is not rounded into stripes. */
+function smear(source, w, h, reach, dx, dy) {
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.globalCompositeOperation = 'lighter';
+  const weights = Array.from({ length: reach * 2 + 1 }, (_, i) => 1 - ((i - reach) / (reach + 1)) ** 2);
+  const sum = weights.reduce((s, v) => s + v, 0);
+  weights.forEach((weight, i) => {
+    ctx.globalAlpha = weight / sum;
+    ctx.drawImage(source, (i - reach) * dx, (i - reach) * dy, w, h);
+  });
+  return canvas;
 }
 
 /** Lets the top and bottom of a tall sheet go off into mist. */
@@ -125,17 +159,20 @@ export function paintBands({ w, h }) {
 /** Leaves at every distance, spread over the move so that a few are always in sight. */
 export function scatterLeaves({ w, h, unit, narrow, dpr }) {
   const rand = seeded(907);
-  const count = narrow ? 17 : 26;
+  const count = narrow ? 18 : 28;
   return Array.from({ length: count }, (_, i) => {
-    // Every fifth comes close.
-    const close = i % 5 === 2;
-    const at = 0.14 + 0.7 * ((i + rand() * 0.7) / count);
-    const d = close ? 0.3 + rand() * 0.12 : 0.6 + rand() * rand() * 1.5;
+    // Every fourth comes close, and every other one of those passes right by the eye.
+    const close = i % 4 === 1;
+    const brushing = i % 8 === 5;
+    // All go by while the fall is quick; the last few drift out as it slows.
+    const at = 0.13 + 0.5 * ((i + rand() * 0.7) / count);
+    const d = brushing ? 0.27 + rand() * 0.05 : close ? 0.36 + rand() * 0.12 : 0.6 + rand() * rand() * 1.5;
     // Either side in turn; the close ones keep off the very middle.
-    const side = i % 2 ? 1 : -1;
-    const off = close ? 0.2 + rand() * 0.24 : 0.05 + rand() * 0.46;
-    const size = (unit * (0.034 + rand() * 0.016)) / d;
-    const px = Math.min(320, Math.ceil((size * Math.min(dpr, 1.5)) / 32) * 32);
+    const side = (close ? i >> 2 : i) % 2 ? 1 : -1;
+    const off = close ? 0.2 + rand() * 0.2 : 0.05 + rand() * 0.42;
+    const size = (unit * (close ? 0.052 + rand() * 0.014 : 0.034 + rand() * 0.016)) / d;
+    // The close ones are gone too quickly to need every detail.
+    const px = Math.min(224, Math.ceil((size * Math.min(dpr, 1.5) * (close ? 0.75 : 1)) / 16) * 16);
     const kind = Math.floor(rand() * 12);
     return {
       canvas: createLargeLeaf(kind, px),
@@ -145,11 +182,12 @@ export function scatterLeaves({ w, h, unit, narrow, dpr }) {
       w: size,
       h: size,
       // A falling leaf goes part of the way with the eye, so it can be followed.
-      along: close ? 0.66 : 0.35 + rand() * 0.2,
+      along: close ? 0.6 : 0.2 + rand() * 0.2,
       fall: h * (0.1 + rand() * 0.1), // px a second, at its own distance
       sway: size * (0.3 + rand() * 0.5),
       turn: [rand() * 6.3, (rand() - 0.5) * 3.4],
       tip: [rand() * 6.3, 1.6 + rand() * 2],
+      streak: close ? 0.35 : 0.6, // how far speed draws it out
       alpha: d > 1.3 ? 0.62 : 0.95,
     };
   });

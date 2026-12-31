@@ -163,7 +163,7 @@ const tests = {
       }
       return out;
     }, shots.map((shot) => shot.toString('base64')));
-    const paper = ([r, g, b]) => Math.abs(r - 242) < 16 && Math.abs(g - 236) < 18 && Math.abs(b - 224) < 22;
+    const paper = ([r, g, b]) => Math.abs(r - 242) < 18 && Math.abs(g - 236) < 24 && Math.abs(b - 224) < 28; // bare, or under mist
     const ink = ([r, g, b]) => r < 226 && r >= g - 2 && g >= b - 6;
     const odd = tones.filter((tone) => !paper(tone) && !ink(tone));
     assert.deepEqual(odd, [], 'a frame was neither paper nor ink');
@@ -241,6 +241,18 @@ const tests = {
       assert.ok(page.errors.some((text) => text.startsWith('AEVUM: the descent')), `${kind}: not noted`);
       await page.context().close();
     }));
+  },
+
+  async 'without a dashboard, ENTER stays at the entrance'() {
+    const bare = await (await open()).context().newPage();
+    await bare.route(/\/js\/dashboard\.js$/, (route) => route.abort());
+    await bare.goto(address);
+    await bare.waitForSelector('.scene.is-painted');
+    await bare.click('.enter');
+    await bare.waitForTimeout(1000);
+    assert.equal(await bare.evaluate(() => document.documentElement.dataset.screen), 'entrance');
+    assert.equal(await bare.locator('.enter').isVisible(), true);
+    assert.equal(await bare.locator('#dashboard').isVisible(), false);
   },
 
   async 'resizing on the way down or afterwards brings nothing back'() {

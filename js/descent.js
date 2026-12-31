@@ -10,7 +10,7 @@ const REVEAL = 0.7; // from here on the painting gives way to the dashboard
 
 // The whole journey: down in screen heights, forward in units of the tree's distance.
 const DOWN = 4.6;
-const FORWARD = 0.78;
+const FORWARD = 0.95;
 const ASIDE = -0.035; // of the screen width
 const ROLL = 0.017; // radians, at its most
 
@@ -27,10 +27,10 @@ const smooth = (a, b, v) => {
 };
 
 // Each is the sum of a single swell of speed, so nothing starts, stops or changes gear abruptly.
-// The push forward gathers first; the fall overtakes it.
-const sink = (u) => 60 * u ** 3 * (1 / 3 - (3 / 4) * u + (3 / 5) * u ** 2 - u ** 3 / 6);
-const push = (u) => 30 * u ** 2 * (1 / 2 - (4 / 3) * u + (3 / 2) * u ** 2 - (4 / 5) * u ** 3 + u ** 4 / 6);
-const speed = (u) => 28.94 * u ** 2 * (1 - u) ** 3; // of the fall, 0 to 1
+// The push forward comes first and is felt alone; then the fall overtakes it.
+const sink = (u) => 280 * u ** 4 * (1 / 4 - (4 / 5) * u + u ** 2 - (4 / 7) * u ** 3 + u ** 4 / 8);
+const push = (u) => 1 - (1 - u) ** 6 * (1 + 6 * u);
+const speed = (u) => 119.15 * u ** 3 * (1 - u) ** 4; // of the fall, 0 to 1
 
 function cameraAt(u) {
   return {
@@ -88,16 +88,16 @@ export function createDescent({ scene, layout, sprites }) {
     const byDistance = (a, b) => cameraAt(b.at).z + b.d - (cameraAt(a.at).z + a.d);
 
     const page = { at: 0, x: 0, y: 0, w: layout.w, h };
-    const wood = [...bands.slice(0, 2), ...branches, bands[3]].sort(byDistance).map((part) => add(behind, part));
+    const wood = [...bands.slice(0, 2), ...branches.filter((part) => !part.close), bands[3]].sort(byDistance).map((part) => add(behind, part));
     const tree = add(behind, {
       canvas: joinTree(foot), at: 0, d: TREE, x: -slack, y: 0, w: layout.w, h: h + foot.h * stretch,
     });
     const veil = add(above, bands[2]);
-    const flying = leaves.sort(byDistance).map((leaf) => add(above, leaf));
+    const flying = [...leaves, ...branches.filter((part) => part.close)].sort(byDistance).map((leaf) => add(above, leaf));
 
     const entrance = near('.entrance');
     sheets = [
-      { ...page, el: near('#far'), d: FAR, x: -slack, still: true, fade: (c) => 1 - smooth(0.06, 0.2, c.u) },
+      { ...page, el: near('#far'), d: FAR, x: -slack, still: true, fade: (c) => 1 - smooth(0.03, 0.13, c.u) },
       { ...page, el: near('#front'), d: FRONT, x: -slack, still: true },
       { at: 0, el: entrance, d: TITLE, x: entrance.offsetLeft, y: entrance.offsetTop, w, h: entrance.offsetHeight, still: true },
       tree,
@@ -150,7 +150,7 @@ export function createDescent({ scene, layout, sprites }) {
       const { turn: [angle, spin], tip: [lean, roll] } = sheet;
       // Turned about its own middle, and drawn out a little along the fall.
       turn = ` translate(${sheet.w / 2}px, ${sheet.h / 2}px)`
-        + ` scaleY(${(1 + camera.speed * 0.22).toFixed(3)})`
+        + ` scaleY(${(1 + camera.speed * sheet.streak).toFixed(3)})`
         + ` rotate(${(angle + spin * seconds).toFixed(3)}rad)`
         + ` rotateY(${(Math.sin(lean + roll * seconds) * 0.95).toFixed(3)}rad)`
         + ` translate(${-sheet.w / 2}px, ${-sheet.h / 2}px)`;
@@ -260,5 +260,5 @@ export function createDescent({ scene, layout, sprites }) {
     shown = false;
   }
 
-  return { prepare, play, seek, dispose, duration: DURATION };
+  return { prepare, play, stop: () => halt?.(), seek, dispose, duration: DURATION };
 }
