@@ -18,7 +18,7 @@ export function computeLayout(w, h) {
     grassTop: h * (narrow ? 0.84 : 0.8),
     // Kept free of trunk, heavy limbs and dense foliage: the title and button live here.
     clear: narrow
-      ? { x: w * 0.08, y: h * 0.24, w: w * 0.76, h: h * 0.32 }
+      ? { x: w * 0.1, y: h * 0.24, w: w * 0.72, h: h * 0.32 }
       : { x: w * 0.26, y: h * 0.22, w: w * 0.48, h: h * 0.42 },
   };
 }

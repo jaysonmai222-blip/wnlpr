@@ -10,7 +10,7 @@ const INK = '22, 19, 15';
 const WIDE = [
   {
     wash: 0.3, shoots: 5,
-    points: [[0.815, 0.5, 0.03], [0.872, 0.41, 0.024], [0.868, 0.31, 0.019], [0.912, 0.225, 0.014], [0.905, 0.15, 0.009], [0.95, 0.07, 0.004]],
+    points: [[0.8, 0.515, 0.034], [0.872, 0.41, 0.024], [0.868, 0.31, 0.019], [0.912, 0.225, 0.014], [0.905, 0.15, 0.009], [0.95, 0.07, 0.004]],
   },
   {
     wash: 0.26, shoots: 6,
@@ -34,7 +34,7 @@ const WIDE = [
   },
   {
     trunk: true, shoots: 15, from: 0.5,
-    knots: [[0.19, 0.25, 1], [0.335, -0.35, 0.75], [0.47, 0.2, 0.55]],
+    knots: [[0.2, 0.3, 0.85], [0.47, 0.2, 0.5]],
     points: [
       [0.834, 0.99, 0.15], [0.828, 0.92, 0.122], [0.812, 0.81, 0.094], [0.838, 0.7, 0.088], [0.842, 0.62, 0.074], [0.808, 0.52, 0.071],
       [0.792, 0.43, 0.058], [0.803, 0.345, 0.062], [0.778, 0.255, 0.048], [0.727, 0.19, 0.043], [0.672, 0.105, 0.036],
@@ -67,7 +67,7 @@ const NARROW = [
   },
   {
     trunk: true, shoots: 9, from: 0.52,
-    knots: [[0.21, 0.25, 0.9], [0.36, -0.3, 0.65]],
+    knots: [[0.23, 0.3, 0.75]],
     points: [
       [0.885, 0.99, 0.15], [0.865, 0.925, 0.115], [0.815, 0.835, 0.086], [0.832, 0.75, 0.08], [0.9, 0.665, 0.068], [0.958, 0.585, 0.062],
       [0.942, 0.49, 0.052], [0.968, 0.4, 0.054], [0.935, 0.31, 0.046], [0.945, 0.235, 0.044], [0.86, 0.165, 0.037], [0.76, 0.095, 0.032],
@@ -252,7 +252,7 @@ function paintLimb({ ctx, noise, layout }, path, limb, seed) {
         const half = (p.left + p.right) / 2;
         const dv = ((v0 - k.across) * half) / k.r;
         const push = Math.exp(-ds * ds) * Math.exp(-dv * dv * 0.5);
-        v += (Math.sign(dv || 1) * push * k.r * 0.8) / half;
+        v += (Math.sign(dv || 1) * push * k.r * 0.32) / half;
       }
       v = clamp(v, -1, 1);
       const off = v * Math.max(0, (v < 0 ? p.left : p.right) - hair / 2) + stray * Math.min(1, p.width / (unit * 0.03));
@@ -311,18 +311,10 @@ function paintKnot({ ctx, noise }, path, knot, seed) {
   ctx.beginPath();
   for (let a = 0; a < 30; a++) {
     const t = (a / 30) * Math.PI * 2;
-    const rr = knot.r * 0.5 * (0.45 + 1.1 * noise(Math.cos(t) * 1.7 + seed, Math.sin(t) * 1.7 + 5));
-    ctx.lineTo(Math.cos(t) * rr * 1.9, Math.sin(t) * rr);
+    const rr = knot.r * 0.34 * (0.35 + 1.1 * noise(Math.cos(t) * 1.7 + seed, Math.sin(t) * 1.7 + 5));
+    ctx.lineTo(Math.cos(t) * rr * 2.6, Math.sin(t) * rr);
   }
   ctx.fill();
-  // The healed lip: broken arcs, never a closed ring.
-  ctx.strokeStyle = `rgba(${INK}, 0.75)`;
-  for (const [r, from, to, weight] of [[0.95, 0.5, 2.5, 0.12], [1.02, 3.5, 5.1, 0.07], [1.35, 0.9, 2, 0.06]]) {
-    ctx.lineWidth = knot.r * weight;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, knot.r * r * 1.7, knot.r * r * 0.9, 0.08, from, to);
-    ctx.stroke();
-  }
   ctx.restore();
 }
 

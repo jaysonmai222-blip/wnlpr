@@ -29,7 +29,7 @@
   :root {
     --clear-y: 24;
     --clear-h: 32;
-    --clear-w: 68;
+    --clear-w: 64;
   }
 }
 
@@ -59,7 +59,7 @@ body {
   background-color: var(--paper);
   background-image:
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='587' height='587' fill='none' stroke-linecap='round' stroke-width='.8'%3E%3Cpath stroke='%236b5636' stroke-opacity='.075' d='M124 428q4 -2 6 -5M401 275q-4 -13 -16 -19M195 90q-5 8 -12 12M-53 32q-9 5 -15 14M-53 619q-9 5 -15 14M534 32q-9 5 -15 14M534 619q-9 5 -15 14M137 -55q-8 -2 -16 -5M137 532q-8 -2 -16 -5M194 230q-6 -4 -13 -6M348 81q8 10 16 19M435 287q-3 -3 -7 -4M-59 110q11 -6 15 -17M528 110q11 -6 15 -17M65 -48q-13 0 -23 9M65 539q-13 0 -23 9M234 138q-1 -7 2 -14M371 512q8 -1 14 4M306 330q5 8 8 18M44 454q-4 -6 -8 -11M631 454q-4 -6 -8 -11M64 50q3 3 7 4M64 637q3 3 7 4M233 244q-4 -8 -5 -18M380 326q5 3 12 4M256 502q3 -16 12 -29M519 496q-8 -9 -13 -21M122 140q13 -4 26 -1M255 232q-2 15 -8 29M233 13q16 0 29 -9M233 600q16 0 29 -9'/%3E%3Cpath stroke='%23fffdf6' stroke-opacity='.42' d='M443 319q-5 10 -14 16M142 220q-8 -10 -11 -22M301 -45q6 -15 2 -30M301 542q6 -15 2 -30M-52 -54q-8 -10 -15 -21M-52 533q-8 -10 -15 -21M535 -54q-8 -10 -15 -21M535 533q-8 -10 -15 -21M-37 327q-7 3 -13 9M550 327q-7 3 -13 9M161 329q10 -9 11 -23M-44 302q-5 7 -11 13M543 302q-5 7 -11 13M214 249q-5 3 -9 8M372 303q6 -8 14 -14M233 416q-4 -10 -1 -20M481 46q10 -10 13 -24M481 633q10 -10 13 -24M-2 129q5 8 14 10M585 129q5 8 14 10M520 -54q12 -11 28 -12M520 533q12 -11 28 -12M146 45q-2 14 6 25M146 632q-2 14 6 25M138 220q1 13 -6 24M2 -51q11 11 23 21M2 536q11 11 23 21M589 -51q11 11 23 21M589 536q11 11 23 21M156 131q-15 -7 -28 -17M452 411q-6 -3 -13 -1M22 518q-2 -5 -1 -11M609 518q-2 -5 -1 -11M449 246q15 -1 27 9M206 365q7 -6 15 -11M248 117q-7 12 -17 20M79 292q5 15 6 31M283 110q2 -11 10 -19M441 15q0 -11 -1 -21M441 602q0 -11 -1 -21M424 171q-8 -2 -15 0M400 -24q13 -7 27 -6M400 563q13 -7 27 -6M425 -60q0 -4 1 -9M425 527q0 -4 1 -9M113 78q-3 -3 -4 -7M268 -4q-3 -6 -8 -10M268 583q-3 -6 -8 -10M-15 89q1 5 -1 9M572 89q1 5 -1 9M123 354q-16 -1 -30 8M243 185q10 0 18 -7M54 138q4 0 8 0M641 138q4 0 8 0M336 204q5 -16 14 -29M333 424q-9 0 -19 0M-25 -15q-16 6 -31 13M-25 572q-16 6 -31 13M562 -15q-16 6 -31 13M562 572q-16 6 -31 13M518 416q8 4 16 6M470 373q11 9 15 23M512 331q-13 -3 -26 -5M-59 483q-5 -3 -12 -4M528 483q-5 -3 -12 -4M68 181q-3 -8 -2 -16'/%3E%3C/svg%3E"),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='311' height='311'%3E%3Cfilter id='g' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.38' numOctaves='4' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .42 0 0 0 0 .31 0 0 0 0 .17 .3 0 0 0 -.11'/%3E%3C/filter%3E%3Crect width='311' height='311' filter='url(%23g)'/%3E%3C/svg%3E");
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='311' height='311'%3E%3Cfilter id='g' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='4' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .42 0 0 0 0 .31 0 0 0 0 .17 .24 0 0 0 -.08'/%3E%3C/filter%3E%3Crect width='311' height='311' filter='url(%23g)'/%3E%3C/svg%3E");
 }
 
 /* ---------- Artwork ---------- */
