@@ -39,6 +39,8 @@ export const MIGRATIONS = [
 
 const SHORT = 200;
 const LONG = 20000;
+const PAGE = 200000;
+const PAGE_PARTS = 2000;
 const MOST = 100; // entries in a list
 
 const LABELS = { pnlCents: 'P&L', amountCents: 'amount', r: 'R', tradeId: 'trade' };
@@ -105,6 +107,22 @@ const day = field(null, (value, name) => {
   return value;
 });
 
+// What was written on a day, in order: { text } and { image: id }. Null until something is, which
+// is also how days from before there was a page are told apart.
+const page = field(null, (value, name) => {
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.length > PAGE_PARTS) throw invalid(name, 'The page is too long.');
+  let length = 0;
+  const parts = value.map((part) => {
+    if (typeof part?.image === 'string' && part.image && part.image.length <= SHORT) return { image: part.image };
+    if (typeof part?.text !== 'string') throw invalid(name, 'The page holds something that cannot be stored.');
+    length += part.text.length;
+    return { text: part.text };
+  });
+  if (length > PAGE) throw invalid(name, `The page is too long: ${PAGE.toLocaleString('en-US')} characters at most.`);
+  return parts;
+});
+
 const place = field(0, (value, name) => {
   if (!Number.isSafeInteger(value) || value < 0) throw invalid(name, 'The order must be a whole number.');
   return value;
@@ -126,6 +144,7 @@ const all = (names, kind) => Object.fromEntries(names.map((name) => [name, kind]
 export const JOURNAL = {
   date: day,
   pnlCents: money,
+  page,
   sessions: words,
   instruments: words,
   notes: long,
@@ -149,7 +168,7 @@ export const TRADE = {
 };
 
 export const IMAGE = {
-  kind: oneOf(IMAGE_KINDS.map(([value]) => value)),
+  kind: oneOf([...IMAGE_KINDS.map(([value]) => value), 'page']),
   caption: short,
 };
 

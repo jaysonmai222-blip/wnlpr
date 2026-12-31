@@ -72,8 +72,11 @@ const addTrade = async (page) => {
   await page.getByRole('button', { name: 'Add trade' }).click();
   const row = page.locator('.trade-row').nth(before);
   await row.locator('.trade-panel').waitFor();
+  await details(row);
   return row;
 };
+// What few trades need is folded away.
+const details = (row) => row.locator('.trade-details > summary').click();
 const recorded = (page) => page.evaluate(() => recorded());
 const flush = (page) => page.evaluate(() => part.flush());
 const eventually = async (check) => {
@@ -122,6 +125,8 @@ const tests = {
     const first = page.locator('.trade-row').first();
     await first.getByLabel('Instrument').waitFor();
     assert.equal(await page.evaluate(() => document.activeElement.previousSibling.textContent), 'Instrument');
+    assert.equal(await first.getByLabel('Setup').isVisible(), false);
+    await details(first);
     await first.getByLabel('Instrument').fill('NQ');
     await first.getByLabel('Direction').selectOption('long');
     await first.getByLabel('Session').fill('London');
@@ -150,6 +155,7 @@ const tests = {
     const row = page.locator('.trade-row').nth(1);
     await row.getByRole('button', { name: 'Delete trade' }).click();
     await page.getByRole('button', { name: 'Cancel' }).click();
+    await details(row);
     await row.getByLabel('Mistakes', { exact: true }).fill('Never stored');
     await row.getByRole('button', { name: 'Delete trade' }).click();
     await page.locator('dialog').getByRole('button', { name: 'Delete trade' }).click();
@@ -299,8 +305,13 @@ const tests = {
     assert.equal(await page.evaluate(() => document.activeElement.textContent), 'AMD');
     await row.getByLabel('New tag').fill('amd');
     await row.getByLabel('New tag').press('Enter');
-    await row.getByLabel('New tag').fill('ote');
-    await row.getByLabel('New tag').press('Enter');
+    // Entered while the one before is still being stored.
+    await row.getByLabel('New tag').evaluate((node) => {
+      for (const name of ['amd', 'ote']) {
+        node.value = name;
+        node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      }
+    });
     await row.getByLabel('New tag').fill('Turtle soup');
     await row.getByRole('button', { name: 'Add tag' }).click();
     await eventually(async () => assert.equal(await chip('Turtle soup').getAttribute('aria-pressed'), 'true'));
@@ -440,6 +451,11 @@ const tests = {
         (await store.images.list({ journalId, tradeId: null })).length];
     });
     assert.deepEqual(await found(), [2, true, 0]);
+    // Images that nothing is written beside are not folded away either.
+    await visit(page);
+    await page.evaluate(() => mount('createTrades'));
+    await page.locator('.trade-toggle').click();
+    await row.locator('.gallery-thumb').nth(1).waitFor();
     await row.getByRole('button', { name: 'Delete trade' }).click();
     await page.locator('dialog').getByRole('button', { name: 'Delete trade' }).click();
     await page.getByText('No trades recorded.').waitFor();
@@ -463,8 +479,8 @@ const tests = {
     await page.locator('.trade-toggle').scrollIntoViewIfNeeded();
     await page.waitForTimeout(600);
     await shoot(page, 'page-1440');
-    assert.equal(await page.getByRole('heading', { name: 'Trades', exact: true }).count(), 1);
-    assert.equal(await page.getByRole('heading', { name: 'Screenshots', exact: true }).count(), 1);
+    assert.equal(await page.getByRole('textbox', { name: 'Journal page' }).count(), 1);
+    assert.equal(await page.getByRole('heading', { name: 'Done for the day?' }).count(), 1);
   },
 
   async 'nothing is wider than the page, and touch targets are large enough'() {

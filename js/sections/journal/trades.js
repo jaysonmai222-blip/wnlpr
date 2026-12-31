@@ -1,6 +1,6 @@
 // The day's trades: a line each, which opens in place into its form. Everything written saves itself.
 
-import { trades, subscribe } from '../../data/store.js';
+import { images, subscribe, trades } from '../../data/store.js';
 import { TRADE, clean } from '../../data/schema.js';
 import { editMoney, formatMoney, parseMoney } from '../../data/money.js';
 import { suggestR } from '../../data/results.js';
@@ -20,6 +20,11 @@ let made = 0;
 const inR = (r) => `${String(r).replace('-', '−')}R`;
 // Checked as it is typed by the store's own rules, so one bad number never holds up the rest.
 const checked = (key) => (text) => clean(TRADE, { [key]: text })[key];
+
+// What was once written in the details is not hidden behind them.
+const DETAILS = ['size', 'entry', 'stop', 'target', 'exit', 'session', 'setup', 'trigger', 'confluences',
+  'management', 'quality', 'mistakes', 'notes', 'hypothetical'];
+const detailed = (trade) => trade.tags.length > 0 || DETAILS.some((key) => trade[key]);
 
 /** One trade. list gives { sessionsId, onRemove(row) }. */
 function createRow(record, { sessionsId, onRemove }) {
@@ -182,23 +187,28 @@ function createRow(record, { sessionsId, onRemove }) {
     });
     hypothetical.node.classList.add('trade-hypothetical');
 
-    holder.append(
+    const details = el('details', { class: 'trade-details', open: detailed(known) }, el('summary', {}, 'More details'),
       group('Trade', 'trade-short',
-        add('instrument', 'Instrument', input({ maxLength: 200 })).node,
-        direction.node,
         add('session', 'Session', input({ maxLength: 200, list: sessionsId })).node,
         number_('size', 'Position size').node),
       group('Prices', 'trade-short',
         number_('entry', 'Entry').node, number_('stop', 'Stop loss').node,
         number_('target', 'Take profit').node, number_('exit', 'Exit').node),
-      group('Result', 'trade-short', pnl.node, r.node, hypothetical.node),
       group('Execution', 'trade-long',
         words('setup', 'Setup').node, words('trigger', 'Entry trigger').node,
         words('confluences', 'Confluences').node, words('management', 'Management').node,
         words('quality', 'Execution quality').node, words('mistakes', 'Mistakes').node),
+      group('What might have been', 'trade-notes', hypothetical.node),
       group('Notes and tags', 'trade-notes', words('notes', 'Notes', { rows: 4 }).node,
         el('div', { class: 'ui-field' }, el('span', { class: 'ui-label', 'aria-hidden': 'true' }, 'Tags'), picker.node)),
-      group('Screenshots', 'trade-pictures', gallery.node),
+      group('Screenshots', 'trade-pictures', gallery.node));
+    images.list({ journalId, tradeId: id }).then((all) => { if (all.length) details.open = true; }).catch(() => {}); // the gallery says so itself
+
+    holder.append(
+      el('div', { class: 'trade-short trade-main' },
+        add('instrument', 'Instrument', input({ maxLength: 200 })).node,
+        direction.node, pnl.node, r.node),
+      details,
       el('div', { class: 'trade-foot' }, state, retry, button('Delete trade', remove, { kind: 'danger' })),
     );
     holder.addEventListener('input', suggest);

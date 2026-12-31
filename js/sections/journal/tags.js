@@ -17,7 +17,7 @@ export function createTagPicker({ value = [], onchange = () => {} } = {}) {
   let open = false;
   let editing = false;
   let gone = false;
-  let adding = false;
+  let adding = Promise.resolve(); // one after the other, so a quick second tag is not lost
 
   const holds = (list, name) => list.some((other) => tagKey(other) === tagKey(name));
 
@@ -93,14 +93,13 @@ export function createTagPicker({ value = [], onchange = () => {} } = {}) {
     onchange([...chosen]);
   }
 
-  async function addTyped() {
+  function addTyped() {
     const typed = custom.control.value;
-    if (adding) return;
-    if (!typed.trim()) {
-      custom.control.focus();
-      return;
-    }
-    adding = true;
+    if (typed.trim()) adding = adding.then(() => addOne(typed));
+    else custom.control.focus();
+  }
+
+  async function addOne(typed) {
     try {
       const name = await tags.add(typed); // spelled as it is listed, if it was there already
       if (gone) return;
@@ -113,8 +112,6 @@ export function createTagPicker({ value = [], onchange = () => {} } = {}) {
       custom.control.focus();
     } catch (error) {
       custom.setError(error.message);
-    } finally {
-      adding = false;
     }
   }
 

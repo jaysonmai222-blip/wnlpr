@@ -69,6 +69,38 @@ const hashIs = (page, hash) => until(page, (wanted) => location.hash === wanted,
 const money = (page) => page.locator('.journal-overview').getByRole('textbox', { name: 'Realized P&L' });
 const control = (page, label) => (label === 'Realized P&L' ? money(page) : page.getByLabel(label, { exact: true }));
 const fill = (page, label, text) => control(page, label).fill(text);
+const sheet = (page) => page.getByRole('textbox', { name: 'Journal page' });
+const writable = (page) => page.waitForSelector('.page-sheet[contenteditable="true"]', { timeout: 5000 });
+const write = async (page, text) => { await writable(page); await sheet(page).fill(text); };
+const more = (page) => page.getByText('More, if you want it').click();
+const words = (day) => (day.page ?? []).map(({ text }) => text ?? '[image]').join('|');
+const drawn = (page) => page.$$eval('.page-sheet > *', (all) => all.map((node) => (
+  node.nodeName === 'FIGURE' ? '[image]' : node.textContent)).join('|'));
+const becomes = async (read, wanted) => {
+  let got;
+  for (let tries = 0; tries < 60; tries += 1) {
+    got = await read();
+    if (got === wanted) return;
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+  }
+  assert.equal(got, wanted);
+};
+
+// As the browser hands it over on Ctrl+V. things: { image: [w, h] | text | html }
+const paste = (page, things) => page.evaluate(async ({ image, text, html }) => {
+  const data = new DataTransfer();
+  if (image) {
+    const canvas = Object.assign(document.createElement('canvas'), { width: image[0], height: image[1] });
+    canvas.getContext('2d').fillRect(0, 0, 40, 40);
+    const blob = await new Promise((resolve) => { canvas.toBlob(resolve); });
+    data.items.add(new File([blob], 'chart.png', { type: 'image/png' }));
+  }
+  if (text) data.setData('text/plain', text);
+  if (html) data.setData('text/html', html);
+  document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+}, things);
+const imagesOf = (page, date) => inStore(page, async ({ journals, images }, day) => (
+  (await images.list({ journalId: (await journals.byDate(day)).id })).length), date);
 
 // Of the page and of everything it scrolls.
 const overflow = (page) => page.evaluate(() => {
@@ -174,23 +206,25 @@ const tests = {
     const page = await open('#journal/2026-12-10', { days: [{ date: '2026-12-10' }] });
     await dayShown(page, 'Thursday, December 10, 2026');
     const written = {
-      'Realized P&L': '-1,250.50', 'Daily notes': 'Waited. <b>Not bold</b>', 'Bullish scenario': 'Above the open',
-      'What happened': 'It ran', 'Important levels': '21,400', 'Hypothetical outcome': '+$900 if held', 'Rule violations': 'None',
+      'Realized P&L': '-1,250.50', 'Hypothetical outcome': '+$900 if held', 'Rule violations': 'None',
     };
+    await write(page, 'Waited. <b>Not bold</b>');
+    assert.equal(await page.getByLabel('Rule violations').isVisible(), false);
+    await more(page);
     for (const [label, text] of Object.entries(written)) await fill(page, label, text);
-    await page.getByLabel('Bias').selectOption('bullish');
-    await page.getByLabel('Did the scenario play out?').selectOption('partly');
     await pill(page, 'saved');
     await until(page, () => document.querySelector('.journal-result').textContent.startsWith('Loss−$1,250.50'));
     await page.reload();
     await arrived(page);
     await dayShown(page, 'Thursday, December 10, 2026');
-written['Realized P&L'] = '-1250.50';
+    written['Realized P&L'] = '-1250.50';
     for (const [label, text] of Object.entries(written)) {
       assert.equal(await control(page, label).inputValue(), text);
     }
     const day = await stored(page, '2026-12-10');
-    assert.deepEqual([day.pnlCents, day.premarket.bias, day.actual.playedOut], [-125050, 'bullish', 'partly']);
+    assert.deepEqual([day.pnlCents, words(day)], [-125050, 'Waited. <b>Not bold</b>']);
+    assert.equal(await drawn(page), 'Waited. <b>Not bold</b>');
+    assert.ok(await page.getByLabel('Rule violations').isVisible(), 'what is filled in is not folded away');
     // Emptied, it is unrecorded again, not zero.
     await fill(page, 'Realized P&L', '');
     await until(page, () => document.querySelector('.journal-result').textContent.startsWith('UnrecordedNot recorded'));
@@ -202,11 +236,11 @@ written['Realized P&L'] = '-1250.50';
   async 'an amount that is none is pointed out, and the rest still saves'() {
     const page = await open('#journal/2026-12-09', { days: MIXED });
     await fill(page, 'Realized P&L', 'a lot');
-    await fill(page, 'Daily notes', 'Kept');
+    await write(page, 'Kept');
     await page.getByText('Enter an amount like').waitFor();
     await pill(page, 'saved');
     const day = await stored(page, '2026-12-09');
-    assert.deepEqual([day.pnlCents, day.notes], [35000, 'Kept']);
+    assert.deepEqual([day.pnlCents, words(day)], [35000, 'Kept']);
     await page.getByRole('button', { name: 'All journals' }).click();
     await page.getByRole('dialog', { name: 'Leave without saving?' }).getByRole('button', { name: 'Cancel' }).click();
     assert.equal(await money(page).inputValue(), 'a lot');
@@ -216,16 +250,17 @@ written['Realized P&L'] = '-1250.50';
     const page = await open('#journal', { days: MIXED });
     await card(page, /December 9/).click();
     await dayShown(page, 'Wednesday, December 9, 2026');
+    await more(page);
     await fill(page, 'Date', '2026-12-08');
     await page.getByText('Dec 8, 2026 already has a journal').waitFor();
     assert.equal(await page.getByLabel('Date', { exact: true }).inputValue(), '2026-12-09');
-    await fill(page, 'Daily notes', 'Not held up');
+    await write(page, 'Not held up');
     await fill(page, 'Date', '2026-12-15');
     await dayShown(page, 'Tuesday, December 15, 2026');
     await hashIs(page, '#journal/2026-12-15');
     await pill(page, 'saved');
     const day = await stored(page, '2026-12-15');
-    assert.deepEqual([day.pnlCents, day.notes, await stored(page, '2026-12-09')], [35000, 'Not held up', null]);
+    assert.deepEqual([day.pnlCents, words(day), await stored(page, '2026-12-09')], [35000, 'Not held up', null]);
     await page.goBack(); // no step in the history for the day it left
     await wall(page);
     await until(page, () => /December 15/.test(document.querySelector('.journal-card[data-id]').ariaLabel));
@@ -234,6 +269,7 @@ written['Realized P&L'] = '-1250.50';
 
   async 'a date typed by keyboard waits until it is whole'() {
     const page = await open('#journal/2026-12-09', { days: MIXED });
+    await more(page);
     await page.getByLabel('Date', { exact: true }).focus();
     await page.keyboard.type('11202025');
     await page.waitForTimeout(150);
@@ -264,7 +300,7 @@ written['Realized P&L'] = '-1250.50';
     await dayShown(page, 'Tuesday, November 3, 2026');
     assert.equal(await stored(page, '2026-11-03'), null);
     await page.getByRole('button', { name: 'Create journal' }).click();
-    await page.getByLabel('Daily notes').waitFor();
+    await sheet(page).waitFor();
     assert.ok(await stored(page, '2026-11-03'));
     await page.evaluate(() => { location.hash = '#journal/2026-02-30'; });
     await wall(page);
@@ -297,7 +333,8 @@ written['Realized P&L'] = '-1250.50';
     await page.getByText('Added up from 2 trades; 1 trade without P&L.').waitFor();
     await page.getByText('You entered +$999.00 by hand. It is kept, but the trades count.').waitFor();
     assert.equal(await money(page).isVisible(), false);
-    await page.getByLabel('Daily notes').focus();
+    await writable(page);
+    await sheet(page).focus();
     await page.keyboard.type('Half a sen');
     await inStore(page, async ({ journals, trades }) => {
       const { id } = await journals.byDate('2026-12-04');
@@ -306,7 +343,7 @@ written['Realized P&L'] = '-1250.50';
     });
     await page.keyboard.type('tence');
     await until(page, () => document.querySelector('.journal-result').textContent.startsWith('Loss−$350.00'));
-    assert.equal(await page.getByLabel('Daily notes').inputValue(), 'Half a sentence');
+    assert.equal(await drawn(page), 'Half a sentence');
     await inStore(page, async ({ journals, trades }) => {
       const { id } = await journals.byDate('2026-12-04');
       for (const trade of await trades.list(id)) await trades.remove(trade.id);
@@ -324,9 +361,9 @@ written['Realized P&L'] = '-1250.50';
     await page.waitForSelector('.journal-day');
     await inStore(other, async ({ journals }) => {
       const { id } = await journals.byDate('2026-12-09');
-      await journals.update(id, { notes: 'From the other tab', pnlCents: -100 });
+      await journals.update(id, { page: [{ text: 'From the other tab' }], pnlCents: -100 });
     });
-    await until(page, () => document.querySelector('.journal-overview textarea').value === 'From the other tab');
+    await until(page, () => document.querySelector('.page-sheet').textContent === 'From the other tab');
     await until(other, () => /Loss, −\$1\.00/.test(document.querySelectorAll('.journal-card[data-id]')[1].ariaLabel));
     await inStore(other, async ({ journals }) => journals.remove((await journals.byDate('2026-12-09')).id));
     await page.getByText('This day has no journal yet.').waitFor();
@@ -345,21 +382,151 @@ written['Realized P&L'] = '-1250.50';
         await wall(page);
       }
       await card(page, /December 10/).click();
-      await fill(page, 'Daily notes', '');
-      await page.getByLabel('Daily notes').focus();
+      await write(page, '');
+      await sheet(page).focus();
       await page.keyboard.type(`Left ${i}`);
       await leave();
       await page.waitForTimeout(300);
-      assert.equal((await stored(page, '2026-12-10')).notes, `Left ${i}`);
+      assert.equal(words(await stored(page, '2026-12-10')), `Left ${i}`);
     }
     // Reloading leaves no time, so the browser asks, and what was written is stored meanwhile.
     await page.goto(`${address}#journal/2026-12-10`);
-    await page.getByLabel('Daily notes').click();
+    await writable(page);
+    await sheet(page).click();
     page.once('dialog', (dialog) => dialog.dismiss());
     await page.keyboard.type('!');
     await page.evaluate(() => { setTimeout(() => location.reload()); });
     await pill(page, 'saved');
-    assert.match((await stored(page, '2026-12-10')).notes, /!/);
+    assert.match(words(await stored(page, '2026-12-10')), /!/);
+  },
+
+  async 'images are pasted where the cursor stands, and stay in their order'() {
+    const page = await open('#journal/2026-12-10', { days: [{ date: '2026-12-10' }] });
+    await writable(page);
+    await sheet(page).focus();
+    await page.keyboard.type('Before the open');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('After it');
+    // In the middle of a line, which parts around it.
+    for (let i = 0; i < 3; i += 1) await page.keyboard.press('ArrowLeft');
+    await paste(page, { image: [900, 400] });
+    await page.keyboard.type('X');
+    await paste(page, { image: [400, 900] });
+    const order = 'Before the open\nAfter|[image]|X|[image]| it';
+    await becomes(async () => words(await stored(page, '2026-12-10')), order);
+    assert.equal(await imagesOf(page, '2026-12-10'), 2);
+    await page.reload();
+    await writable(page);
+    const show = 'Before the open|After|[image]|X|[image]| it';
+    await becomes(() => drawn(page), show);
+    await until(page, () => [...document.querySelectorAll('.page-figure img')].every((img) => img.naturalWidth > 0));
+    // Larger on a click, and nothing written by it.
+    await page.getByRole('button', { name: 'See the image larger' }).first().click();
+    await page.waitForSelector('dialog[open] .page-large');
+    await page.keyboard.press('Escape');
+    assert.equal(await drawn(page), show);
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'an image is removed and put back, also with Backspace'() {
+    const page = await open('#journal/2026-12-10', { days: [{ date: '2026-12-10' }] });
+    await write(page, 'One');
+    await sheet(page).press('End');
+    await paste(page, { image: [300, 200] });
+    const both = async () => words(await stored(page, '2026-12-10'));
+    await page.keyboard.type('Two');
+    await becomes(both, 'One|[image]|Two');
+    await page.locator('.page-figure').hover();
+    await page.getByRole('button', { name: 'Remove image' }).click();
+    await becomes(both, 'One\nTwo');
+    await page.getByRole('button', { name: 'Put it back' }).click();
+    await becomes(both, 'One|[image]|Two');
+    await sheet(page).evaluate((node) => {
+      node.focus();
+      getSelection().collapse(node.lastElementChild, 0);
+    });
+    await page.keyboard.press('Backspace');
+    await becomes(both, 'One\nTwo');
+    await page.getByRole('button', { name: 'Put it back' }).click();
+    await becomes(both, 'One|[image]|Two');
+    assert.equal(await imagesOf(page, '2026-12-10'), 1);
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'what is pasted is plain words, and a table is not taken for a picture'() {
+    const page = await open('#journal/2026-12-10', { days: [{ date: '2026-12-10' }] });
+    await writable(page);
+    await sheet(page).focus();
+    await paste(page, { text: 'a\tb\r\nc', html: '<table><td onclick="x()"><b>a</b></table>', image: [50, 50] });
+    await becomes(async () => words(await stored(page, '2026-12-10')).replace(/\s/g, ' '), 'a b c');
+    assert.equal(await page.locator('.page-sheet :is(b, table, figure)').count(), 0);
+    assert.equal(await imagesOf(page, '2026-12-10'), 0);
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'a day written in the old form is one page, and its fields stay as they were'() {
+    const old = {
+      date: '2026-12-10', notes: 'Waited.', premarket: { bias: 'bullish', levels: '21,400' }, actual: { playedOut: 'partly', happened: 'It ran' },
+    };
+    const page = await open('#journal', { days: [old] });
+    await inStore(page, async ({ journals, images }) => {
+      const canvas = Object.assign(document.createElement('canvas'), { width: 60, height: 40 });
+      canvas.getContext('2d').fillRect(0, 0, 9, 9);
+      const file = new File([await new Promise((resolve) => { canvas.toBlob(resolve); })], 'old.png', { type: 'image/png' });
+      await images.add({ journalId: (await journals.byDate('2026-12-10')).id, kind: 'premarket', file });
+    });
+    const before = await stored(page, '2026-12-10');
+    await card(page, /December 10/).click();
+    await writable(page);
+    const text = ['Waited.', '', 'Bias: Bullish', '', 'Important levels', '21,400', '', 'Did the scenario play out: Partly', '',
+      'What happened', 'It ran'];
+    assert.equal(await drawn(page), [...text, '[image]', ''].join('|'));
+    assert.deepEqual(await stored(page, '2026-12-10'), before, 'looking changes nothing');
+    await sheet(page).evaluate((node) => { node.focus(); getSelection().collapse(node.lastElementChild, 0); });
+    await page.keyboard.type('More');
+    await becomes(async () => words(await stored(page, '2026-12-10')), `${text.join('\n')}|[image]|More`);
+    const after = await stored(page, '2026-12-10');
+    assert.deepEqual([after.notes, after.premarket, after.actual], [before.notes, before.premarket, before.actual]);
+    await page.goBack();
+    await wall(page);
+    await page.waitForTimeout(200);
+    assert.equal(await imagesOf(page, '2026-12-10'), 1);
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'leaving while an image is still being added keeps it'() {
+    const page = await open('#journal', { days: [{ date: '2026-12-10' }] });
+    await card(page, /December 10/).click();
+    await write(page, 'Chart');
+    await sheet(page).press('End');
+    await paste(page, { image: [3000, 2000] });
+    await page.evaluate(() => { location.hash = '#expenses'; });
+    await becomes(async () => words(await stored(page, '2026-12-10')), 'Chart|[image]|');
+    assert.equal(await imagesOf(page, '2026-12-10'), 1);
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'a page with images goes out in a backup and comes back'() {
+    const page = await open('#journal/2026-12-10', { days: [{ date: '2026-12-10' }] });
+    await write(page, 'Chart');
+    await sheet(page).press('End');
+    await paste(page, { image: [300, 200] });
+    await page.keyboard.type('Done');
+    await becomes(async () => words(await stored(page, '2026-12-10')), 'Chart|[image]|Done');
+    await page.getByRole('button', { name: 'All journals' }).click();
+    await wall(page);
+    const [download] = await Promise.all([
+      page.waitForEvent('download'), page.getByRole('button', { name: 'Back up' }).click()]);
+    const buffer = fs.readFileSync(await download.path());
+    const fresh = await open();
+    const [chooser] = await Promise.all([
+      fresh.waitForEvent('filechooser'), fresh.getByRole('button', { name: 'Restore' }).click()]);
+    await chooser.setFiles({ name: 'backup.json', mimeType: 'application/json', buffer });
+    await card(fresh, /December 10/).click();
+    await writable(fresh);
+    await becomes(() => drawn(fresh), 'Chart|[image]|Done');
+    await until(fresh, () => document.querySelector('.page-figure img')?.naturalWidth === 300);
+    assert.deepEqual(fresh.errors, []);
   },
 
   async 'a backup goes out and comes back'() {

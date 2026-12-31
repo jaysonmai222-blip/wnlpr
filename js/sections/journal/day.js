@@ -1,22 +1,21 @@
-// One day in full. Every field is optional and stores itself; nothing here has a Save button.
+// One day in full: a page to write on while trading, and under it the result, for when the day is
+// done. Everything is optional and stores itself; nothing here has a Save button.
 
 import { formatDate } from '../../data/dates.js';
 import { editMoney, formatMoney, parseMoney } from '../../data/money.js';
 import { dayResult } from '../../data/results.js';
 import { images, journals, subscribe, trades } from '../../data/store.js';
 import { ARROW, drawing } from '../../marks.js';
-import { button, confirm, el, field, input, notify, select, textarea } from '../../ui.js';
+import { button, confirm, el, field, input, notify, textarea } from '../../ui.js';
 import { createAutosave } from './autosave.js';
-import { createGallery } from './gallery.js';
 import { createListField } from './listfield.js';
+import { createPage } from './page.js';
 import { createTagPicker } from './tags.js';
 import { createTrades } from './trades.js';
 import { STATUS, count, dateParts, isPlausible, withoutPnl } from './wording.js';
 
 const SESSIONS = ['Asia', 'London', 'New York AM', 'New York PM'];
 const INSTRUMENTS = ['NQ', 'MNQ', 'ES', 'MES', 'YM', 'GC', 'CL', 'EURUSD'];
-const BIAS = [['', 'No bias yet'], ['bullish', 'Bullish'], ['bearish', 'Bearish'], ['neutral', 'Neutral']];
-const PLAYED_OUT = [['', 'Not recorded'], ['yes', 'Yes'], ['partly', 'Partly'], ['no', 'No']];
 
 const SHOWN = 1800; // ms that "Saved" stays before it fades
 const PAUSE = 60; // ms; one change often comes as several
@@ -73,10 +72,11 @@ export function createOffer({ date, back, onCreated }) {
 }
 
 /**
+ * blocks: what is on the page, see page.js.
  * onMove(date) after the journal was given another day, onRemoved() after it was deleted here,
  * onLost() if it was deleted somewhere else.
  */
-export function createDay({ journal: first, back, onMove, onRemoved, onLost }) {
+export function createDay({ journal: first, blocks, back, onMove, onRemoved, onLost }) {
   const { id } = first;
   let journal = first; // as last read from the store
   let gone = false;
@@ -144,13 +144,6 @@ export function createDay({ journal: first, back, onMove, onRemoved, onLost }) {
     return own;
   }
 
-  // A choice from an old backup that is no longer offered is still shown as it is.
-  function choice(label, options, path) {
-    const value = read(first, path);
-    const known = options.some(([each]) => each === value) ? options : [...options, [value, value]];
-    return bound(label, select(known), path);
-  }
-
   const long = (label, path, options) => bound(label, textarea({ ...options }), path);
 
   function listed(part, key) {
@@ -171,6 +164,15 @@ export function createDay({ journal: first, back, onMove, onRemoved, onLost }) {
   const tagLabel = el('span', { class: 'ui-label', id: `journal-tags-${++made}` }, 'Tags');
   const tagField = el('div', { class: 'ui-field', role: 'group', 'aria-labelledby': tagLabel.id },
     tagLabel, listed(picker, 'tags'));
+
+  // ---------- The page ----------
+
+  const page = createPage({
+    journalId: id,
+    value: blocks,
+    onchange: (next, pause) => autosave.set('page', next, pause),
+  });
+  held.push((record) => { if (record.page) page.set(record.page); });
 
   // ---------- The date ----------
 
@@ -300,8 +302,16 @@ export function createDay({ journal: first, back, onMove, onRemoved, onLost }) {
   addEventListener('beforeunload', unload);
 
   async function flush() {
-    const stored = await Promise.all([autosave.flush(), deals.flush(), gallery.idle()]);
+    // What is typed goes first, so that a large image still being added does not hold it up.
+    await Promise.all([autosave.flush(), deals.flush(), page.idle()]);
+    const stored = await Promise.all([autosave.flush(), deals.flush()]);
     return stored.every((each) => each !== false);
+  }
+
+  /** Images taken off the page are kept until now, so that they could be put back. */
+  async function tidy() {
+    const now = await journals.get(id);
+    if (now?.page) await page.tidy(now.page);
   }
 
   async function leave() {
@@ -335,44 +345,31 @@ export function createDay({ journal: first, back, onMove, onRemoved, onLost }) {
     }
   }
 
-  // ---------- The page ----------
+  // ---------- Putting it together ----------
 
   const deals = createTrades({ journalId: id });
-  const gallery = createGallery({ journalId: id, title: 'Screenshots' });
+  const extra = [long('Missed opportunities', 'missed', { rows: 2 }), long('Rule violations', 'violations', { rows: 2 }),
+    long('Hypothetical outcome', 'hypothetical', { rows: 2 })];
+  const used = first.tags.length || first.sessions.length || first.instruments.length
+    || first.missed || first.violations || first.hypothetical;
+  const more = el('details', { class: 'journal-more', open: Boolean(used) },
+    el('summary', {}, 'More, if you want it'),
+    el('div', { class: 'journal-more-fields' }, day.node, ...lists, tagField),
+    el('div', { class: 'journal-apart' },
+      el('p', { class: 'journal-apart-text' }, 'What is written here never changes a realized P&L.'),
+      el('div', { class: 'journal-apart-fields' }, extra.map((each) => each.node))));
 
-  const section = (name, title, ...content) => {
-    const label = `journal-${name}-${made}`;
-    return el('section', { class: `journal-section journal-${name}`, 'aria-labelledby': label },
-      el('h2', { class: 'journal-heading', id: label }, title), ...content);
-  };
-
+  const label = `journal-results-${made}`;
   const node = el('div', { class: 'journal-day' },
     backLink(leave),
     el('header', { class: 'journal-day-head' }, heading.node, result),
-    section('overview', 'Daily overview',
-      el('div', { class: 'journal-overview-facts' }, day.node, byHand.node, added, ...lists),
-      el('div', { class: 'journal-overview-words' }, long('Daily notes', 'notes').node, tagField)),
-    el('div', { class: 'journal-compare' },
-      section('premarket', 'Premarket analysis',
-        choice('Bias', BIAS, 'premarket.bias').node,
-        long('Bullish scenario', 'premarket.bullish').node,
-        long('Bearish scenario', 'premarket.bearish').node,
-        long('Draw on liquidity', 'premarket.draw').node,
-        long('Expected price delivery', 'premarket.delivery').node,
-        long('Important levels', 'premarket.levels').node),
-      section('actual', 'Actual market delivery',
-        choice('Did the scenario play out?', PLAYED_OUT, 'actual.playedOut').node,
-        long('What happened', 'actual.happened').node,
-        long('Liquidity targets reached', 'actual.targets').node,
-        long('Differences between expectation and execution', 'actual.differences').node)),
-    section('trades', 'Trades', deals.node),
-    el('div', { class: 'journal-section' }, gallery.node), // which has its own heading
-    section('apart', 'Not counted in results',
-      el('p', { class: 'journal-apart-text' }, 'What is written here never changes a realized P&L.'),
-      el('div', { class: 'journal-apart-fields' },
-        long('Hypothetical outcome', 'hypothetical').node,
-        long('Missed opportunities', 'missed').node,
-        long('Rule violations', 'violations').node)),
+    page.node,
+    el('section', { class: 'journal-section journal-overview', 'aria-labelledby': label },
+      el('h2', { class: 'journal-heading', id: label }, 'Done for the day?'),
+      el('div', { class: 'journal-overview-facts' }, byHand.node, added),
+      el('div', { class: 'journal-overview-trades' },
+        el('p', { class: 'ui-hint' }, 'Or add your trades, and they add up to the day’s result.'), deals.node)),
+    more,
     el('div', { class: 'journal-end' }, button('Delete this journal', remove, { kind: 'danger' })),
     saveState);
 
@@ -398,10 +395,13 @@ export function createDay({ journal: first, back, onMove, onRemoved, onLost }) {
       clearTimeout(fade);
       stop();
       removeEventListener('beforeunload', unload);
-      const stored = flush().catch(() => false);
+      const stored = flush().catch(() => false).then((all) => {
+        if (all && !deleting) tidy().catch((error) => console.error('AEVUM: old images could not be cleared.', error));
+        return all;
+      });
       autosave.destroy();
       deals.destroy();
-      gallery.destroy();
+      page.destroy();
       picker.destroy();
       return stored;
     },
