@@ -7,6 +7,7 @@ import { createLeafSprites } from './art/leaf.js';
 import { createMotion } from './motion.js';
 import { createScreens } from './screens.js';
 import { parseAddress } from './router.js';
+import { account, isVisitor, onAccount } from './data/whose.js';
 
 // Phone browser bars change the height by less than this as they come and go.
 const BAR_HEIGHT = 130;
@@ -184,7 +185,9 @@ mouse.addEventListener('change', () => {
 });
 
 // iPhones show the pressed state only when something listens for touches.
-document.querySelector('.enter').addEventListener('touchstart', () => {}, { passive: true });
+for (const button of document.querySelectorAll('.enter, .signup')) {
+  button.addEventListener('touchstart', () => {}, { passive: true });
+}
 
 // ---------- Leaving ----------
 
@@ -228,3 +231,62 @@ const screens = createScreens({
   scene,
   landing: { painted, art: () => art && { layout: art.layout, sprites }, hold, close },
 });
+
+// ---------- Accounts ----------
+
+// Everything about them is fetched when it is wanted, so that the entrance stays light.
+const signup = document.querySelector('.signup');
+
+/** Resolves once somebody is signed in, and has then gone in, or the popup was closed. */
+async function openAccount(view) {
+  try {
+    const { openDoor } = await import('./account/door.js');
+    if (!(await openDoor({ view }))) return false;
+    screens.enter(); // what ENTER does, without a second press
+    return true;
+  } catch (error) {
+    console.error('AEVUM: signing in could not be opened.', error);
+    return false;
+  }
+}
+
+async function signUp() {
+  if (document.documentElement.dataset.screen !== 'entrance') return;
+  if (!(await openAccount('create'))) signup.focus({ preventScroll: true });
+}
+
+function showSignup() {
+  signup.hidden = !isVisitor();
+  delete document.documentElement.dataset.known; // the guess made in index.html
+}
+
+showSignup();
+onAccount(showSignup);
+signup.addEventListener('click', signUp);
+if ('pressed' in signup.dataset && !signup.hidden) signUp(); // before this file had loaded
+
+// Opened from a link in a message. A glance at the address saves fetching the rest for everyone else.
+if (/[?&](code|error)/.test(location.search) || /^#error/.test(location.hash)) {
+  import('./account/session.js')
+    .then(({ cameByLink }) => { if (cameByLink()) openAccount('link'); })
+    .catch((error) => console.error('AEVUM: the link could not be followed.', error));
+}
+
+// Records are brought up to date once the page is quiet, whichever screen it was opened at.
+// Whoever signs in later has this started for them.
+async function syncWhenQuiet() {
+  await painted;
+  await new Promise((resolve) => {
+    if (globalThis.requestIdleCallback) requestIdleCallback(resolve, { timeout: 2000 });
+    else setTimeout(resolve, 200);
+  });
+  if (!account) return;
+  const { startSync } = await import('./account/sync.js');
+  startSync();
+}
+
+function startQuietly() {
+  syncWhenQuiet().catch((error) => console.error('AEVUM: the account could not be reached.', error));
+}
+if (document.readyState === 'complete') startQuietly();
+else addEventListener('load', startQuietly, { once: true });

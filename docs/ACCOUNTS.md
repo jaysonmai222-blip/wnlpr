@@ -1,0 +1,17 @@
+# Accounts
+
+Contracts between the parts that sign people in. How the records themselves are kept is in [PLATFORM.md](PLATFORM.md).
+
+- `js/config.js`: `SUPABASE { url, key }`, both public. An empty `url` turns accounts off: no popup, no gate, everything stays in the browser. The older tests run that way.
+- `js/data/whose.js`: `account` (`{ id, email }` or null, a live binding), `isVisitor()` (accounts are on and nobody is signed in), `onAccount(listener)` (someone signed in; signing out loads the page again).
+- `js/account/door.js`: `openDoor({ view })` shows the popup and resolves to true once someone is signed in, or false if it was closed. `view` is `'choose'` (the default: "Sign in to save your data"), `'create'` or `'signin'`. A second call while it is open gets the same promise. `accountLink()` returns the quiet link in the headers: "Sign in" for a visitor, "Account" otherwise.
+- `js/account/gate.js`: `startGate()` listens once, on the document, and opens the popup when a visitor touches something in a section that would change anything. What is only looking around is marked `data-browse`; a dialog that a section lays over the page needs `data-gated` on its body.
+- `js/account/session.js`: signing up, in and out. `js/account/sync.js`: keeps the browser and the account the same. `js/account/server.js`: every request.
+
+What really protects the records is in `supabase/schema.sql`: each account can reach only its own rows and images. The gate is a courtesy; the store also refuses to write for a visitor (`DataError` code `signed-out`).
+
+Turning **Confirm email** off in Supabase is what lets a new account go straight in. With it on, a link is mailed first, and opening it goes in the same way. The built-in mail service of Supabase only reaches members of the Supabase team; for anyone else to reset a password, the project needs its own SMTP service.
+
+Where the same thing is changed on two devices, the days keep both texts; for a payment, a caption or a trade's figures the newer change wins.
+
+To test: `tests/supabase.sh`, then `node tests/accounts.test.cjs`. `node tests/gate.test.cjs` needs only a browser.

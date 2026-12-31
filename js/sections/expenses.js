@@ -240,7 +240,7 @@ export function createSection({ body }) {
     kind.node, from.node, to.node, sort.node, clear);
   // Phones only: there the filters would push the ledger off the screen.
   const toggle = button('Filter', () => unfold(toggle.getAttribute('aria-expanded') !== 'true'), {
-    kind: 'quiet', class: 'ui-button is-quiet expenses-toggle', 'aria-controls': 'expenses-filters',
+    kind: 'quiet', class: 'ui-button is-quiet expenses-toggle', 'aria-controls': 'expenses-filters', 'data-browse': true,
   });
 
   const account = el('div', { class: 'expenses-account', hidden: true },

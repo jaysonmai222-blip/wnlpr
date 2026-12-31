@@ -99,7 +99,7 @@ export function createScreens({ scene, landing }) {
   /** Pressed early, the tree is still fading in: it finishes quickly rather than jumping. */
   async function hurryArrival() {
     const arriving = scene.getAnimations({ subtree: true })
-      .filter(({ effect }) => effect.target.matches('.art, .name'));
+      .filter(({ effect }) => effect.target.matches('.art, .name, .signup'));
     for (const animation of arriving) animation.updatePlaybackRate(4);
     await Promise.race([Promise.allSettled(arriving.map((a) => a.finished)), wait(600)]);
   }
@@ -355,5 +355,5 @@ export function createScreens({ scene, landing }) {
   if (router.address().section !== 'dashboard') openDirectly();
   else if ('pressed' in button.dataset) enter();
 
-  return { repainted: planDescent };
+  return { repainted: planDescent, enter };
 }

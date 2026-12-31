@@ -15,6 +15,11 @@ const SIZES = [[320, 568], [390, 844], [768, 1024], [1024, 768], [1440, 900]];
 
 const server = http.createServer((request, response) => {
   const name = new URL(request.url, 'http://x').pathname;
+  if (name === '/js/config.js') { // no accounts: everything stays in the browser
+    response.writeHead(200, { 'content-type': 'text/javascript' });
+    response.end("export const SUPABASE = { url: '', key: '' };");
+    return;
+  }
   const file = path.join(ROOT, name === '/' ? 'index.html' : name);
   fs.readFile(file, (error, body) => {
     response.writeHead(error ? 404 : 200, { 'content-type': TYPES[path.extname(file)] ?? 'text/plain' });

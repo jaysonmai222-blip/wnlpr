@@ -1,7 +1,8 @@
-// Everything the visitor records, kept in their own browser. The contract is in docs/PLATFORM.md.
+// Everything the visitor records, kept in their own browser and, signed in, copied to their account. The contract is in docs/PLATFORM.md.
 // Whatever depends on what is stored is checked inside the transaction that writes, so two quick
 // saves or two open tabs can never undo each other.
 
+import { joinPages } from '../account/merge.js';
 import { ask, read, subscribe, write } from './database.js';
 import { DataError } from './errors.js';
 import { fromBase64, readPicture, toBase64 } from './pictures.js';
@@ -13,7 +14,7 @@ import {
 export { DataError, subscribe };
 export { EXPENSE_CATEGORIES, IMAGE_KINDS, INCOME_CATEGORIES } from './schema.js';
 
-const EVERYTHING = ['journals', 'trades', 'images', 'tags', 'transactions'];
+export const EVERYTHING = ['journals', 'trades', 'images', 'tags', 'transactions'];
 const NOUNS = { journals: 'journal', trades: 'trade', images: 'image', transactions: 'transaction' };
 
 const isId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 200;
@@ -73,7 +74,7 @@ async function amend(name, fields, id, patch, check) {
     const current = await find(store, name, id);
     if (!Object.keys(given).length) return current;
     const next = touched(merge(fields, current, given));
-    check?.(next);
+    check?.(next, current);
     if (name === 'journals') await saveJournal(store, 'put', next);
     else await ask(store(name).put(next));
     changed({ store: name, id, ...(next.journalId && { journalId: next.journalId }) });
@@ -106,7 +107,12 @@ export const journals = {
     });
   },
 
-  update: (id, patch) => amend('journals', JOURNAL, id, patch),
+  // seen: the page that patch.page was written on. If another tab or device has stored a different one
+  // since, what only that one says is added, instead of being written over.
+  update: (id, patch, { seen } = {}) => amend('journals', JOURNAL, id, patch, (next, current) => {
+    if (seen === undefined || !patch.page || !current.page) return;
+    if (JSON.stringify(current.page) !== JSON.stringify(seen)) next.page = joinPages(next.page, current.page);
+  }),
 
   remove: (id) => write(['journals', 'trades', 'images'], async (store, changed) => {
     if (!isId(id) || !(await ask(store('journals').getKey(id)))) return;
@@ -156,14 +162,16 @@ export const trades = {
 
 // As the pages see it: a Blob in place of the stored bytes.
 function shown({ bytes, ...image }) {
-  return { ...image, blob: new Blob([bytes], { type: image.type }) };
+  return { ...image, blob: bytes ? new Blob([bytes], { type: image.type }) : null };
 }
+const isHere = ({ bytes }) => Boolean(bytes); // from another device, the bytes come after the record
 
 export const images = {
-  list: ({ journalId, tradeId } = {}) => read(['images'], async (store) => {
+  // coming: also those whose bytes are still on their way here, with null for a blob.
+  list: ({ journalId, tradeId, coming = false } = {}) => read(['images'], async (store) => {
     if (!isId(journalId)) return [];
     const found = await ask(store('images').index('journalId').getAll(journalId));
-    return found.filter((image) => tradeId === undefined || image.tradeId === tradeId).sort(inOrder).map(shown);
+    return found.filter((image) => (coming || isHere(image)) && (tradeId === undefined || image.tradeId === tradeId)).sort(inOrder).map(shown);
   }),
 
   async add({ journalId, tradeId = null, kind, caption, file }) {
@@ -284,6 +292,9 @@ export async function exportAll() {
   const found = await read(EVERYTHING, (store) => Promise.all(
     EVERYTHING.map((name) => ask(store(name).getAll())),
   ));
+  if (!found[EVERYTHING.indexOf('images')].every(isHere)) {
+    throw new DataError('unavailable', 'Some images are still arriving from your account. Try again in a moment.');
+  }
   // Each record is a piece of its own, since one string cannot hold every image.
   const parts = [`{"app":"aevum","version":${FORMAT},"exportedAt":${JSON.stringify(new Date().toISOString())}`];
   for (const [i, name] of EVERYTHING.entries()) {

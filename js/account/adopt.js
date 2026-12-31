@@ -1,0 +1,73 @@
+// What was written in this browser before there was an account, copied into the account. The
+// original is left alone until its owner removes it.
+
+import { ask, openDatabase, write } from '../data/database.js';
+import { DEVICE, account } from '../data/whose.js';
+import { mergeJournals, ownImages } from './merge.js';
+
+const MARK = () => `aevum-brought-${account.id}`;
+
+async function withDevice(work) {
+  const db = await openDatabase(DEVICE);
+  try {
+    return await work((name, method = 'getAll', ...args) => ask(db.transaction(name).objectStore(name)[method](...args)),
+      (name, id) => ask(db.transaction(name).objectStore(name).index('journalId').getAll(id)));
+  } finally {
+    db.close();
+  }
+}
+
+/** { days, payments, isNew }: isNew when some of it has not been copied into this account yet. */
+export const deviceRecords = () => withDevice(async (get) => {
+  const [days, payments] = [await get('journals'), await get('transactions')];
+  const stamp = [...days, ...payments].reduce((last, { updatedAt }) => Math.max(last, updatedAt), 0);
+  return {
+    days: days.length, payments: payments.length, stamp,
+    isNew: days.length + payments.length > 0 && localStorage.getItem(MARK()) !== String(stamp),
+  };
+});
+
+// One transaction a day, so that the images of a single day are in memory at a time. Safe to run
+// twice: what is in the account already is only added to.
+export async function bringIn() {
+  const { stamp } = await deviceRecords();
+  await withDevice(async (get, ofDay) => {
+    for (const journal of await get('journals')) {
+      const [trades, images] = [await ofDay('trades', journal.id), await ofDay('images', journal.id)];
+      await write(['journals', 'trades', 'images'], async (store, changed) => {
+        const there = await ask(store('journals').get(journal.id))
+          ?? await ask(store('journals').index('date').get(journal.date));
+        const day = there ? mergeJournals(there, journal, {
+          keptImages: ownImages(await ask(store('images').index('journalId').getAll(there.id)), there.id),
+          otherImages: ownImages(images, journal.id),
+        }) : journal;
+        if (day !== there) await ask(store('journals').put(day));
+        for (const [name, records] of [['trades', trades], ['images', images]]) {
+          for (const record of records) {
+            if (await ask(store(name).getKey(record.id))) continue;
+            await ask(store(name).put({ ...record, journalId: day.id }));
+          }
+        }
+        for (const name of ['journals', 'trades', 'images']) changed({ store: name, id: null, journalId: day.id });
+      });
+    }
+    const [payments, tags] = [await get('transactions'), await get('tags')];
+    await write(['transactions', 'tags'], async (store, changed) => {
+      for (const payment of payments) {
+        const there = await ask(store('transactions').get(payment.id));
+        if (!there || payment.updatedAt > there.updatedAt) await ask(store('transactions').put(payment));
+      }
+      for (const tag of tags) if (!(await ask(store('tags').getKey(tag.key)))) await ask(store('tags').put(tag));
+      changed({ store: 'transactions', id: null });
+      changed({ store: 'tags', id: null });
+    });
+  });
+  localStorage.setItem(MARK(), String(stamp));
+}
+
+/** Takes a whole database away. Resolves once it is gone, or will be when other tabs let go of it. */
+export const forget = (name) => new Promise((resolve, reject) => {
+  const request = indexedDB.deleteDatabase(name);
+  request.onsuccess = request.onblocked = () => resolve();
+  request.onerror = () => reject(request.error);
+});

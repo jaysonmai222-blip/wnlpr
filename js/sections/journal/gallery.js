@@ -66,7 +66,7 @@ export function createGallery({ journalId, tradeId = null, title = 'Screenshots'
   function makeThumb(item) {
     const img = el('img', { class: 'gallery-image', alt: '', draggable: false });
     const text = el('span', { class: 'gallery-caption' });
-    const press = el('button', { type: 'button', class: 'gallery-thumb', onclick: () => openPreview(item.id) },
+    const press = el('button', { type: 'button', class: 'gallery-thumb', 'data-browse': true, onclick: () => openPreview(item.id) },
       el('span', { class: 'gallery-frame' }, img), text);
     const holder = el('li', { class: 'gallery-item', draggable: true, dataset: { id: item.id } }, press);
     seen.observe(holder);
@@ -283,8 +283,8 @@ export function createGallery({ journalId, tradeId = null, title = 'Screenshots'
 
     const img = el('img', { class: 'gallery-large' });
     const where = el('p', { class: 'gallery-where', role: 'status' });
-    const back = button('Previous', () => step(-1), { kind: 'quiet' });
-    const next = button('Next', () => step(1), { kind: 'quiet' });
+    const back = button('Previous', () => step(-1), { kind: 'quiet', 'data-browse': true });
+    const next = button('Next', () => step(1), { kind: 'quiet', 'data-browse': true });
     const words = el('div', { class: 'gallery-words' });
     const earlier = button('Earlier', () => move(-1));
     const after = button('Later', () => move(1));
@@ -307,6 +307,7 @@ export function createGallery({ journalId, tradeId = null, title = 'Screenshots'
       },
     });
     body.classList.add('gallery-preview');
+    body.dataset.gated = ''; // visitors may see an image larger, not change it
     body.append(
       el('div', { class: 'gallery-stage' }, img, el('div', { class: 'gallery-steps' }, back, where, next)),
       el('div', { class: 'gallery-side' }, words, order, erase),

@@ -11,6 +11,11 @@ const ROOT = path.join(__dirname, '..');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
 const server = http.createServer((request, response) => {
   const name = new URL(request.url, 'http://x').pathname;
+  if (name === '/js/config.js') { // no accounts: everything stays in the browser
+    response.writeHead(200, { 'content-type': 'text/javascript' });
+    response.end("export const SUPABASE = { url: '', key: '' };");
+    return;
+  }
   fs.readFile(path.join(ROOT, name), (error, body) => {
     response.writeHead(error ? 404 : 200, { 'content-type': TYPES[path.extname(name)] ?? 'text/plain' });
     response.end(error ? '' : body);

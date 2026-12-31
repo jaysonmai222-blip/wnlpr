@@ -1,13 +1,16 @@
 // The day's page: one open sheet to write on, with images among the lines. Kept in the store as
 // a list of { text } (its lines parted by line breaks) and { image: id }, never as HTML.
 
+import { joinPages } from '../../account/merge.js';
 import { images } from '../../data/store.js';
+import { isVisitor, onAccount } from '../../data/whose.js';
 import { button, el, notify, openDialog, useStyles } from '../../ui.js';
 
 useStyles('page');
 
 const PAUSE = 500; // ms after the last keystroke
 const REGRET = 12000; // ms in which a removed image can be put back where it was
+const STILL = 4000; // ms without a keystroke, after which the page may be drawn anew
 const RECENT = 60000; // ms; a younger image may belong to another tab that has not saved yet
 
 const isFigure = (node) => node?.nodeName === 'FIGURE' && node.dataset.image !== undefined;
@@ -58,6 +61,7 @@ export function readPage(root) {
 export function createPage({ journalId, value, onchange }) {
   let gone = false;
   let adding = 0;
+  let typed = 0; // when something was last written here
   let waiting = []; // those who asked for idle()
   let shown = JSON.stringify(value);
   const urls = new Map(); // image id -> object URL
@@ -84,8 +88,8 @@ export function createPage({ journalId, value, onchange }) {
   }
   function picture(id) {
     const url = urls.get(id);
-    if (!url) return [el('span', { class: 'page-missing' }, 'This image is not here any more.'), removal()];
-    return [el('button', { type: 'button', class: 'page-open', 'aria-label': 'See the image larger' },
+    if (!url) return [el('span', { class: 'page-missing' }, 'This image is not on this device.'), removal()];
+    return [el('button', { type: 'button', class: 'page-open', 'data-browse': true, 'aria-label': 'See the image larger' },
       el('img', { src: url, alt: '', draggable: false })), removal()];
   }
   const removal = () => el('button', { type: 'button', class: 'page-remove', 'aria-label': 'Remove image' }, 'Remove');
@@ -173,6 +177,21 @@ export function createPage({ journalId, value, onchange }) {
     getSelection().addRange(range);
   }
 
+  const isWriting = () => document.hasFocus() && sheet.contains(document.activeElement);
+
+  // By line and letter, which is near enough after a page has been drawn anew.
+  function readCursor() {
+    const { anchorNode, anchorOffset } = getSelection();
+    const line = [...sheet.children].findIndex((each) => each.contains(anchorNode));
+    return line < 0 ? null : { line, offset: anchorNode.nodeType === Node.TEXT_NODE ? anchorOffset : 0 };
+  }
+  function restoreCursor({ line, offset }) {
+    const block = sheet.children[Math.min(line, sheet.children.length - 1)];
+    const text = block?.firstChild;
+    if (text?.nodeType === Node.TEXT_NODE) getSelection().collapse(text, Math.min(offset, text.length));
+    else if (block && !isFigure(block)) placeCursor(block);
+  }
+
   // ---------- Images ----------
 
   async function add(files, at) {
@@ -243,7 +262,7 @@ export function createPage({ journalId, value, onchange }) {
   // ---------- Writing ----------
 
   document.execCommand('defaultParagraphSeparator', false, 'p');
-  sheet.addEventListener('input', () => changed(PAUSE));
+  sheet.addEventListener('input', () => { typed = Date.now(); changed(PAUSE); });
 
   sheet.addEventListener('beforeinput', (event) => {
     if (event.inputType.startsWith('format')) event.preventDefault(); // plain words, no bold
@@ -329,23 +348,53 @@ export function createPage({ journalId, value, onchange }) {
 
   draw(value.filter(({ image }) => !image)); // the words at once, the images as soon as they are read
   sheet.contentEditable = 'false';
+  // A visitor can read, select and copy the page. The gate answers whoever begins to write.
+  const allow = () => {
+    sheet.contentEditable = String(!isVisitor());
+    if (isVisitor()) sheet.tabIndex = 0;
+    else sheet.removeAttribute('tabindex');
+  };
+  let forget = () => {};
   const ready = load().catch((error) => notify(error.message, { error: true })).then(() => {
     if (gone) return;
     draw(JSON.parse(shown));
-    sheet.contentEditable = 'true';
+    allow();
+    forget = onAccount(allow);
   });
 
   return {
     node,
     ready,
-    /** From another tab. Not while someone is writing here. */
+    /** From another tab or another device. Resolves to true if the sheet now shows it. */
     async set(blocks) {
       const next = JSON.stringify(blocks);
-      if (next === shown || adding || (document.hasFocus() && sheet.contains(document.activeElement))) return;
+      if (next === shown) return true;
+      if (adding) return false;
+      const before = shown;
       await load();
-      if (gone || adding) return;
+      if (gone || adding || shown !== before) return false; // written on meanwhile; asked again once that is stored
+      if (isWriting() && Date.now() - typed < STILL) {
+        // In the middle of a sentence nothing may move, so only what is new is put at the end.
+        const extra = joinPages(readPage(sheet), blocks).slice(readPage(sheet).length);
+        if (extra.length) sheet.append(...build(extra));
+        changed();
+        return false;
+      }
+      const cursor = isWriting() ? readCursor() : null;
       shown = next;
       draw(blocks);
+      if (cursor) restoreCursor(cursor);
+      return true;
+    },
+    /** Images whose bytes have come in since the page was drawn. */
+    async arrived() {
+      if (!sheet.querySelector('.page-missing')) return;
+      await load();
+      if (gone) return;
+      for (const missing of sheet.querySelectorAll('.page-missing')) {
+        const target = missing.closest('figure');
+        if (urls.has(target.dataset.image)) target.replaceChildren(...picture(target.dataset.image));
+      }
     },
     idle: () => (adding ? new Promise((resolve) => { waiting.push(resolve); }) : Promise.resolve()),
     async tidy(blocks) {
@@ -356,6 +405,7 @@ export function createPage({ journalId, value, onchange }) {
     },
     destroy() {
       gone = true;
+      forget();
       for (const url of urls.values()) URL.revokeObjectURL(url);
     },
   };

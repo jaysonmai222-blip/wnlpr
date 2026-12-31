@@ -4,7 +4,7 @@ What to know before changing AEVUM. How to run and test it is in the [README](..
 
 ## Architecture
 
-A static site: one HTML page, plain CSS and JavaScript modules. No build step, framework or server code. Three.js draws the card objects; it is kept in the repository as one minified file, about 150 kB on the wire, and fetched only after the dashboard is quiet. Vercel serves the files as they are; `.vercelignore` keeps `tests/` and `docs/` off the site.
+A static site: one HTML page, plain CSS and JavaScript modules. No build step, framework or server code of its own; accounts are kept by Supabase. Three.js draws the card objects; it is kept in the repository as one minified file, about 150 kB on the wire, and fetched only after the dashboard is quiet. Vercel serves the files as they are; `.vercelignore` keeps `tests/` and `docs/` off the site.
 
 The entrance is `<main class="scene">`: three canvases (`#far`, `#back`, `#front`) with the name and button as ordinary HTML between them. The dashboard is `<section id="dashboard">`, which lies behind the scene and starts hidden.
 
@@ -76,7 +76,7 @@ The entrance is `<main class="scene">`: three canvases (`#far`, `#back`, `#front
 
 - Built: entrance, descent, dashboard, the four card animations, Journal, Calendar and Expenses.
 - Refinement is a placeholder on purpose; jay has larger plans for it.
-- Records live in the visitor's own browser (IndexedDB). There are no accounts and nothing syncs between devices. Moving to a server means replacing `js/data/store.js` behind the same functions, and using its export for what is already recorded.
+- Records live in a database in the browser (IndexedDB), which is what the pages read and write. Signed in, that database is the account's and is kept the same as Supabase: [ACCOUNTS.md](ACCOUNTS.md). Visitors can browse and change nothing.
 
 ## Known issues
 

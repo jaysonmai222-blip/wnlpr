@@ -10,6 +10,11 @@ const { chromium } = require('playwright');
 const ROOT = path.join(__dirname, '..');
 const server = http.createServer((request, response) => {
   const name = new URL(request.url, 'http://x').pathname;
+  if (name === '/js/config.js') { // no accounts: everything stays in the browser
+    response.writeHead(200, { 'content-type': 'text/javascript' });
+    response.end("export const SUPABASE = { url: '', key: '' };");
+    return;
+  }
   if (name === '/blank') {
     response.writeHead(200, { 'content-type': 'text/html' });
     response.end('<!doctype html><title>blank</title>');

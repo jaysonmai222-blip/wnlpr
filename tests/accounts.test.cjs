@@ -1,0 +1,917 @@
+// Accounts and two devices, against a real Supabase on this computer:
+//   tests/supabase.sh && node tests/accounts.test.cjs ['part of a test name']
+// Needs Playwright, which only the tests use. Never speaks to the real project.
+
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
+const path = require('node:path');
+const { chromium } = require('playwright');
+
+const ROOT = path.join(__dirname, '..');
+const SITE = 'http://localhost:8787'; // known to the sign-in service, so that its links lead here
+const PASSWORD = 'correct horse battery';
+const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.woff2': 'font/woff2' };
+
+// The public key of the stack that tests/supabase.sh starts.
+const KEY = (() => {
+  const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const text = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ role: 'anon', iss: 'supabase', iat: 1700000000, exp: 2200000000 })}`;
+  const secret = 'super-secret-jwt-token-with-at-least-32-characters';
+  return `${text}.${crypto.createHmac('sha256', secret).update(text).digest('base64url')}`;
+})();
+
+// ---------- The site, with Supabase behind it ----------
+
+const ports = { rest: 3001, storage: 5000, auth: 9998, atOnce: 9998, byMail: 9999 };
+let accountsOn = true;
+
+function passOn(request, response, port, url) {
+  const onward = http.request({ host: '127.0.0.1', port, path: url, method: request.method, headers: request.headers }, (answer) => {
+    response.writeHead(answer.statusCode, answer.headers);
+    answer.pipe(response);
+  });
+  onward.on('error', () => { response.writeHead(502); response.end(); });
+  request.pipe(onward);
+}
+
+const server = http.createServer((request, response) => {
+  const [, service, rest] = /^\/(auth|rest|storage)\/v1(\/.*)$/.exec(request.url) ?? [];
+  if (service) {
+    passOn(request, response, ports[service], rest);
+    return;
+  }
+  const name = new URL(request.url, SITE).pathname;
+  const answer = (type, body) => {
+    response.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' });
+    response.end(body);
+  };
+  if (name === '/' || name === '/blank') answer('text/html', '<!doctype html><title>blank</title>');
+  else if (name === '/js/config.js') {
+    answer('text/javascript', `export const SUPABASE = ${JSON.stringify({ url: accountsOn ? SITE : '', key: KEY })};`);
+  } else {
+    fs.readFile(path.join(ROOT, name), (error, body) => {
+      if (!error) answer(TYPES[path.extname(name)] ?? 'application/octet-stream', body);
+      else { response.writeHead(404); response.end(); }
+    });
+  }
+});
+
+// ---------- The post ----------
+
+const letters = []; // { to, link }
+const post = net.createServer((socket) => {
+  let text = '';
+  let inLetter = false;
+  let to = '';
+  socket.on('error', () => {});
+  socket.write('220 here\r\n');
+  socket.on('data', (chunk) => {
+    text += chunk;
+    for (;;) {
+      const end = text.indexOf(inLetter ? '\r\n.\r\n' : '\r\n');
+      if (end < 0) return;
+      const said = text.slice(0, end);
+      text = text.slice(end + (inLetter ? 5 : 2));
+      if (inLetter) {
+        inLetter = false;
+        // Quoted-printable: long lines are folded with "=", and "=" itself is written "=3D".
+        const plain = said.replace(/=\r\n/g, '').replace(/=3D/g, '=').replace(/&amp;/g, '&');
+        letters.push({ to, link: /http:\/\/localhost:8787\/auth\/v1\/verify\?[^\s"'<>)]+/.exec(plain)?.[0] });
+        socket.write('250 ok\r\n');
+      } else if (/^DATA/i.test(said)) {
+        inLetter = true;
+        socket.write('354 go on\r\n');
+      } else {
+        if (/^RCPT TO/i.test(said)) to = /<(.*?)>/.exec(said)[1];
+        socket.write(/^QUIT/i.test(said) ? '221 bye\r\n' : '250 ok\r\n');
+      }
+    }
+  });
+});
+
+async function letterTo(email) {
+  for (let i = 0; i < 100; i += 1) {
+    const at = letters.findIndex((letter) => letter.to === email);
+    if (at >= 0) return letters.splice(at, 1)[0].link;
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+  }
+  throw new Error(`No letter came for ${email}`);
+}
+
+// ---------- Devices ----------
+
+let browser;
+let contexts = [];
+let people = 0;
+const newEmail = () => `person-${Date.now()}-${people += 1}@example.com`;
+
+async function visit(page, address = '/blank') {
+  await page.goto(SITE + address);
+  await page.evaluate(async () => {
+    const [store, session, syncing, adopt, whose, database, server] = await Promise.all([
+      'data/store', 'account/session', 'account/sync', 'account/adopt', 'data/whose', 'data/database', 'account/server',
+    ].map((name) => import(`/js/${name}.js`)));
+    Object.assign(window, store, { session, syncing, adopt, whose, database, server });
+    window.refusal = async (call) => {
+      try {
+        await call();
+        return null;
+      } catch (error) {
+        return { code: error.code, message: error.message, name: error.name };
+      }
+    };
+    window.picture = (color = 'black', width = 6, height = 4) => {
+      const canvas = Object.assign(document.createElement('canvas'), { width, height });
+      const brush = canvas.getContext('2d');
+      brush.fillStyle = color;
+      brush.fillRect(0, 0, 3, 3);
+      return new Promise((resolve) => { canvas.toBlob(resolve, 'image/png'); });
+    };
+    /** Everything in a database, with a sum in place of an image's bytes, in an order of its own. */
+    window.everything = async (name) => {
+      const sorted = (value) => (value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value);
+      const out = {};
+      const db = name && await database.openDatabase(name);
+      for (const store of EVERYTHING) {
+        const records = name ? await database.ask(db.transaction(store).objectStore(store).getAll())
+          : await database.read([store], (open) => database.ask(open(store).getAll()));
+        out[store] = records.map(({ bytes, ...record }) => sorted({
+          ...record, ...(store === 'images' && { sum: bytes ? new Uint8Array(bytes).reduce((sum, byte) => (sum * 31 + byte) % 1e9, 7) : null }),
+        }));
+      }
+      db?.close();
+      return out;
+    };
+    window.wordsOf = (journal) => (journal.page ?? []).map(({ text, image }) => text ?? `[${image}]`).join('\n');
+  });
+  return page;
+}
+
+async function device() {
+  const made = await browser.newContext();
+  contexts.push(made);
+  return visit(await made.newPage());
+}
+const offline = (page, off = true) => page.context().setOffline(off);
+
+/** Until everything here is sent and everything there has come in. */
+async function sync(...pages) {
+  for (const page of pages) {
+    const status = await page.evaluate(async () => { await syncing.sync(); return syncing.getStatus(); });
+    assert.deepEqual([status.state, status.left], ['saved', 0], status.message);
+  }
+}
+async function same(...pages) {
+  const [first, ...others] = await Promise.all(pages.map((page) => page.evaluate(() => everything())));
+  for (const other of others) assert.deepEqual(other, first);
+  assert.ok(first.images.every(({ sum }) => sum), 'an image is without its bytes');
+  return first;
+}
+
+const signUp = (page, email) => page.evaluate(([e, p]) => session.signUp(e, p), [email, PASSWORD]);
+const signIn = (page, email) => page.evaluate(([e, p]) => session.signIn(e, p), [email, PASSWORD]);
+
+/** Two devices of one new person, both up to date. */
+async function pair() {
+  const email = newEmail();
+  const [a, b] = [await device(), await device()];
+  await signUp(a, email);
+  await signIn(b, email);
+  await sync(a, b);
+  return { a, b, email };
+}
+
+/** A day with words, a trade and an image on its page. Gives the ids. */
+const makeDay = (page, date, words, color = 'red') => page.evaluate(async ([day, text, ink]) => {
+  const journal = await journals.create({ date: day });
+  const trade = await trades.create(journal.id, { instrument: 'NQ', pnlCents: 100, notes: text });
+  const image = await images.add({ journalId: journal.id, kind: 'page', file: await picture(ink) });
+  await journals.update(journal.id, { page: [{ text }, { image: image.id }] });
+  return { id: journal.id, trade: trade.id, image: image.id };
+}, [date, words, color]);
+
+const write = (page, id, text) => page.evaluate(async ([which, added]) => {
+  const { page: blocks } = await journals.get(which);
+  await journals.update(which, { page: [...(blocks ?? []), { text: added }] });
+}, [id, text]);
+const dayOf = (page, date) => page.evaluate(async (day) => {
+  const journal = await journals.byDate(day);
+  return journal && {
+    journal, words: wordsOf(journal), trades: await trades.list(journal.id),
+    images: (await images.list({ journalId: journal.id })).map(({ id }) => id),
+  };
+}, date);
+
+// ---------- Straight to the service, past the site ----------
+
+async function direct(url, { token = KEY, method = 'GET', body, headers = {} } = {}) {
+  const response = await fetch(SITE + url, {
+    method, headers: { apikey: KEY, authorization: `Bearer ${token}`, ...(body && !headers['content-type'] && { 'content-type': 'application/json' }), ...headers },
+    body: body && (Buffer.isBuffer(body) ? body : JSON.stringify(body)),
+  });
+  const text = await response.text();
+  let said = text;
+  try { said = JSON.parse(text); } catch { /* not JSON: an image */ }
+  return { ok: response.ok, status: response.status, said, text };
+}
+async function person() {
+  const { said } = await direct('/auth/v1/signup', { method: 'POST', body: { email: newEmail(), password: PASSWORD } });
+  return { id: said.user.id, token: said.access_token };
+}
+const pushAs = (token, changes) => direct('/rest/v1/rpc/push_records', { token, method: 'POST', body: { device: 'x', changes } });
+
+// The real page, not a blank one. PICTURES=folder keeps what it looked like.
+async function site({ width, height }, hash = '') {
+  const context = await browser.newContext({ viewport: { width, height }, hasTouch: width < 600, deviceScaleFactor: 2 });
+  contexts.push(context);
+  context.setDefaultTimeout(15000);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
+  await page.goto(`${SITE}/index.html${hash}`);
+  if (!hash) await page.waitForSelector('.scene.is-painted');
+  return { page, errors };
+}
+const arrived = (page) => page.waitForFunction(() => document.documentElement.dataset.screen === 'dashboard'
+  && !document.getElementById('dashboard').inert, null, { timeout: 30000 });
+const shot = async (page, name) => {
+  if (!process.env.PICTURES) return;
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: path.join(process.env.PICTURES, `${name}.png`) });
+};
+
+const tests = {
+  async 'security: nobody reaches the records of another, or any without an account'() {
+    const [ann, bob] = [await person(), await person()];
+    const day = { store: 'journals', id: 'secret', base: null, data: { id: 'secret', date: '2026-01-05' } };
+    assert.equal((await pushAs(ann.token, [day])).said.length, 1);
+    const rowsOf = async ({ token }) => (await direct('/rest/v1/records?select=user_id,id,data,device,rev', { token })).said;
+    const before = await rowsOf(ann);
+    assert.equal(before.length, 1);
+
+    assert.deepEqual(await rowsOf(bob), []);
+    assert.deepEqual((await direct(`/rest/v1/records?user_id=eq.${ann.id}`, { token: bob.token })).said, []);
+    const row = { user_id: ann.id, store: 'trades', id: 'forged', data: {}, device: 'x', rev: 999999 };
+    for (const token of [bob.token, KEY]) {
+      const post = (body, headers) => direct('/rest/v1/records', { token, method: 'POST', body, headers });
+      assert.equal((await post(row)).ok, false, 'a forged owner');
+      assert.equal((await post({ ...row, store: 'journals', id: 'secret' }, { prefer: 'resolution=merge-duplicates' })).ok, false, 'an upsert');
+      const patch = await direct('/rest/v1/records?id=eq.secret', { token, method: 'PATCH', body: { data: null }, headers: { prefer: 'return=representation' } });
+      assert.ok(!patch.ok || patch.said.length === 0, 'a change');
+      assert.equal((await direct('/rest/v1/records?id=eq.secret', { token, method: 'DELETE' })).ok, false, 'a deletion');
+    }
+    // One's own row cannot be given away, nor made to look like another's.
+    assert.equal((await pushAs(bob.token, [{ ...day, id: 'mine' }])).said.length, 1);
+    assert.equal((await direct('/rest/v1/records?id=eq.mine', { token: bob.token, method: 'PATCH', body: { user_id: ann.id } })).ok, false);
+    // The same id in another account is another record.
+    assert.equal((await pushAs(bob.token, [{ ...day, data: { id: 'secret', date: '2026-01-06' } }])).said.length, 1);
+    assert.deepEqual(await rowsOf(ann), before);
+
+    assert.equal((await direct('/rest/v1/records')).ok, false);
+    assert.equal((await pushAs(KEY, [day])).ok, false);
+    assert.equal((await direct('/rest/v1/rpc/push_records', { token: '', method: 'POST', body: { device: 'x', changes: [] } })).ok, false);
+    const [head, , tail] = bob.token.split('.');
+    const forged = `${head}.${Buffer.from(JSON.stringify({ sub: ann.id, role: 'authenticated', exp: 2200000000 })).toString('base64url')}.${tail}`;
+    assert.equal((await direct('/rest/v1/records', { token: forged })).ok, false, 'a forged token');
+  },
+
+  async 'security: nobody reaches the images of another, or any without an account'() {
+    const [ann, bob] = [await person(), await person()];
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const send = (token, name, method = 'POST', headers = {}) => direct(`/storage/v1/object/images/${name}`, { token, method, body: png, headers: { 'content-type': 'image/png', ...headers } });
+    const list = (token, prefix) => direct('/storage/v1/object/list/images', { token, method: 'POST', body: { prefix, limit: 100 } });
+    const mine = `${ann.id}/chart`;
+    assert.equal((await send(ann.token, mine)).ok, true);
+    assert.equal((await list(ann.token, ann.id)).said.length, 1);
+
+    for (const token of [bob.token, KEY]) {
+      for (const way of ['object/authenticated/images', 'object/images', 'object/public/images', 'object/info/authenticated/images']) {
+        assert.equal((await direct(`/storage/v1/${way}/${mine}`, { token })).ok, false, way);
+      }
+      for (const prefix of [ann.id, '', `${ann.id}/`]) {
+        const { ok, said } = await list(token, prefix);
+        assert.ok(!ok || said.every(({ name }) => !name.includes(ann.id) && name !== 'chart'), `a list of "${prefix}"`);
+      }
+      assert.equal((await send(token, `${ann.id}/planted`)).ok, false);
+      assert.equal((await send(token, mine, 'POST', { 'x-upsert': 'true' })).ok, false);
+      assert.equal((await send(token, mine, 'PUT')).ok, false);
+      assert.equal((await send(token, 'loose')).ok, false);
+      assert.equal((await direct(`/storage/v1/object/sign/images/${mine}`, { token, method: 'POST', body: { expiresIn: 60 } })).ok, false);
+      for (const [verb, to] of [['move', `${bob.id}/taken`], ['copy', `${bob.id}/taken`]]) {
+        const body = { bucketId: 'images', sourceKey: mine, destinationKey: to };
+        assert.equal((await direct(`/storage/v1/object/${verb}`, { token, method: 'POST', body })).ok, false, verb);
+      }
+      await direct('/storage/v1/object/images', { token, method: 'DELETE', body: { prefixes: [mine] } });
+      await direct(`/storage/v1/object/images/${mine}`, { token, method: 'DELETE' });
+    }
+    // Nor can one's own be put among another's.
+    assert.equal((await send(bob.token, `${bob.id}/own`)).ok, true);
+    const away = { bucketId: 'images', sourceKey: `${bob.id}/own`, destinationKey: `${ann.id}/own` };
+    assert.equal((await direct('/storage/v1/object/move', { token: bob.token, method: 'POST', body: away })).ok, false);
+    assert.equal((await direct(`/storage/v1/object/authenticated/images/${mine}`, { token: ann.token })).ok, true);
+    assert.equal((await list(ann.token, ann.id)).said.length, 1);
+  },
+
+  async 'signing up at once, wrong password, taken address, a reload, signing out'() {
+    const email = newEmail();
+    const page = await device();
+    assert.deepEqual(await signUp(page, email), { brought: 0 });
+    const { id } = await makeDay(page, '2026-02-02', 'kept');
+    await sync(page);
+    await visit(page);
+    assert.equal(await page.evaluate(() => whose.account.email), email);
+    assert.equal(await page.evaluate((which) => journals.get(which).then(wordsOf), id).then((w) => w.startsWith('kept')), true);
+    await write(page, id, 'after the reload');
+    await sync(page);
+
+    const other = await device();
+    assert.match(await other.evaluate(([e]) => refusal(() => session.signIn(e, 'something else')), [email]).then((r) => r.message), /do not match/);
+    assert.match(await other.evaluate(([e, p]) => refusal(() => session.signUp(e, p)), [email, PASSWORD]).then((r) => r.message), /already an account/);
+    assert.equal(await other.evaluate(() => whose.isVisitor()), true);
+    await offline(other);
+    assert.match(await other.evaluate(([e, p]) => refusal(() => session.signIn(e, p)), [email, PASSWORD]).then((r) => r.message), /no connection/);
+
+    const uid = await page.evaluate(() => whose.account.id);
+    await Promise.all([page.waitForEvent('load'), page.evaluate(() => { session.signOut(); })]);
+    await visit(page);
+    const left = await page.evaluate(async () => ({ names: (await indexedDB.databases()).map(({ name }) => name), visitor: whose.isVisitor(), days: (await journals.list()).length, session: localStorage.getItem('aevum-session') }));
+    assert.ok(!left.names.includes(`aevum-${uid}`), left.names.join());
+    assert.deepEqual([left.visitor, left.days, left.session], [true, 0, null]);
+    await signIn(page, email);
+    await sync(page);
+    assert.match((await dayOf(page, '2026-02-02')).words, /after the reload/);
+  },
+
+  async 'signing up by mail, and a new password by mail'() {
+    ports.auth = ports.byMail;
+    const email = newEmail();
+    const page = await device();
+    assert.deepEqual(await signUp(page, email), { confirm: true });
+    assert.equal(await page.evaluate(() => whose.isVisitor()), true);
+    assert.match(await page.evaluate(([e, p]) => refusal(() => session.signIn(e, p)), [email, PASSWORD]).then((r) => r.message), /Confirm your email/);
+    const link = await letterTo(email);
+    const stray = await device();
+    await page.goto(link);
+    assert.match(page.url(), /\?code=/);
+    await visit(page, new URL(page.url()).pathname + new URL(page.url()).search);
+    assert.equal(await page.evaluate(() => session.cameByLink()), true);
+    assert.deepEqual(await page.evaluate(() => session.followLink()), { brought: 0 });
+    assert.equal(await page.evaluate(() => location.search), '');
+    assert.equal(await page.evaluate(() => whose.account.email), email);
+    await makeDay(page, '2026-02-03', 'by mail');
+    await sync(page);
+    assert.match(await stray.evaluate(([e, p]) => refusal(() => session.signUp(e, p)), [email, PASSWORD]).then((r) => r.message), /already an account/);
+
+    // The same link again is of no use.
+    await stray.goto(link);
+    await visit(stray, new URL(stray.url()).pathname + new URL(stray.url()).search + new URL(stray.url()).hash);
+    assert.match(await stray.evaluate(() => refusal(() => session.followLink())).then((r) => r.message), /expired|did not work/);
+
+    // Forgotten, on a device where nobody is signed in; and on one where somebody still is.
+    for (const [on, wanted] of [[stray, 'another good password'], [page, 'and yet another one']]) {
+      await new Promise((resolve) => { setTimeout(resolve, 1100); }); // one letter a second
+      await on.evaluate((e) => session.askForReset(e), email);
+      await on.goto(await letterTo(email));
+      const back = new URL(on.url());
+      await visit(on, back.pathname + back.search);
+      await on.evaluate(() => { if (whose.account) syncing.startSync(); }); // as main.js does
+      await on.waitForTimeout(400);
+      assert.deepEqual(await on.evaluate(() => session.followLink()), { recovery: true });
+      await on.evaluate((p) => session.setPassword(p), wanted);
+      await sync(on);
+      assert.match((await dayOf(on, '2026-02-03')).words, /by mail/);
+      const fresh = await device();
+      assert.match(await fresh.evaluate(([e, p]) => refusal(() => session.signIn(e, p)), [email, PASSWORD]).then((r) => r.message), /do not match/);
+      await fresh.evaluate(([e, p]) => session.signIn(e, p), [email, wanted]);
+    }
+  },
+
+  async 'a visitor can look and write nothing'() {
+    const page = await device();
+    const codes = await page.evaluate(async () => Promise.all([
+      () => journals.create({ date: '2026-02-01' }), () => tags.add('x'), () => tags.remove('AMD'),
+      () => transactions.create({ type: 'expense', amountCents: 1, date: '2026-02-01', category: 'Other' }),
+      () => journals.remove('x'), async () => importAll(await exportAll()),
+      () => database.writeQuietly(['tags'], async (store) => { await database.ask(store('tags').put({ key: 'q', name: 'q' })); }),
+    ].map(async (call) => (await refusal(call))?.code)));
+    assert.deepEqual(new Set(codes), new Set(['signed-out']));
+    assert.equal(await page.evaluate(() => journals.list().then((all) => all.length)), 0);
+  },
+
+  async 'records of every kind go both ways, edited and deleted'() {
+    const { a, b } = await pair();
+    const day = await makeDay(a, '2026-03-02', 'from A 📈');
+    const pay = await a.evaluate(async () => {
+      await tags.add('Mine');
+      await tags.remove('AMD');
+      return (await transactions.create({ type: 'income', amountCents: 5000, date: '2026-03-02', category: 'Refunds' })).id;
+    });
+    await sync(a, b);
+    let all = await same(a, b);
+    assert.deepEqual([all.journals.length, all.trades.length, all.images.length, all.transactions.length], [1, 1, 1, 1]);
+    assert.ok(all.tags.some(({ name }) => name === 'Mine') && !all.tags.some(({ name }) => name === 'AMD'));
+
+    await write(b, day.id, 'from B');
+    await b.evaluate(async ([d, p]) => {
+      await trades.update(d.trade, { pnlCents: -500 });
+      await images.update(d.image, { caption: 'seen by B' });
+      await transactions.update(p, { amountCents: 7000 });
+      await tags.remove('Mine');
+      await tags.add('amd');
+    }, [day, pay]);
+    await sync(b, a);
+    all = await same(a, b);
+    assert.deepEqual([all.trades[0].pnlCents, all.images[0].caption, all.transactions[0].amountCents], [-500, 'seen by B', 7000]);
+    assert.match((await dayOf(a, '2026-03-02')).words, /from A 📈[^]*from B/);
+
+    const second = await makeDay(b, '2026-03-03', 'second', 'blue');
+    await a.evaluate(async ([d, p]) => {
+      await images.remove(d.image);
+      await trades.remove(d.trade);
+      await transactions.remove(p);
+    }, [day, pay]);
+    await sync(a, b, a);
+    all = await same(a, b);
+    assert.deepEqual([all.trades.map(({ id }) => id), all.images.map(({ id }) => id), all.transactions], [[second.trade], [second.image], []]);
+    await a.evaluate((id) => journals.remove(id), second.id);
+    await sync(a, b);
+    all = await same(a, b);
+    assert.deepEqual([all.journals.length, all.trades.length, all.images.length], [1, 0, 0]);
+    // The files are gone as well.
+    const files = await a.evaluate(async (ids) => Promise.all(ids.map((id) => refusal(() => server.fetchImage(id)))), [day.image, second.image]);
+    assert.deepEqual(files.map((each) => each?.code), ['gone', 'gone']);
+  },
+
+  async 'more rows than one answer or one push holds'() {
+    const { a, b } = await pair();
+    await a.evaluate(async () => {
+      for (let i = 0; i < 450; i += 1) await transactions.create({ type: 'expense', amountCents: i + 1, date: '2026-03-02', category: 'Other' });
+      const { id } = await journals.create({ date: '2026-03-02' });
+      await journals.update(id, { page: [{ text: 'é'.repeat(200000) }] });
+    });
+    await sync(a, b);
+    assert.equal((await same(a, b)).transactions.length, 450);
+  },
+
+  async 'what is written offline goes out later'() {
+    const { a, b } = await pair();
+    const first = await makeDay(a, '2026-03-04', 'online');
+    await sync(a, b);
+    await offline(a);
+    await write(a, first.id, 'offline words');
+    await makeDay(a, '2026-03-05', 'offline day', 'green');
+    const state = await a.evaluate(async () => { await syncing.sync(); return syncing.getStatus(); });
+    assert.equal(state.state, 'offline');
+    assert.ok(state.left > 3);
+    await offline(a, false);
+    await sync(a, b);
+    await same(a, b);
+    assert.match((await dayOf(b, '2026-03-04')).words, /offline words/);
+    assert.equal((await dayOf(b, '2026-03-05')).images.length, 1);
+  },
+
+  async 'an answer that is lost does no harm'() {
+    const { a, b } = await pair();
+    let lost = 0;
+    const lose = async (route) => { await route.fetch(); lost += 1; await route.abort(); };
+    for (const what of ['**/rpc/push_records', '**/storage/v1/object/images/**']) {
+      await a.context().route(what, lose, { times: 2 });
+    }
+    const day = await makeDay(a, '2026-03-06', 'once');
+    for (let i = 0; i < 6; i += 1) await a.evaluate(() => syncing.sync());
+    // Lost again, and written over by B before A has heard.
+    await a.context().route('**/rpc/push_records', lose, { times: 1 });
+    await write(a, day.id, 'unheard');
+    await a.evaluate(() => syncing.sync());
+    await sync(b);
+    await write(b, day.id, 'by B');
+    await sync(b, a, b);
+    const all = await same(a, b);
+    assert.deepEqual([all.journals.length, all.trades.length, all.images.length], [1, 1, 1]);
+    const { words } = await dayOf(b, '2026-03-06');
+    for (const text of ['once', 'unheard', 'by B']) assert.equal(words.split(text).length, 2, words);
+    await a.context().route('**/storage/v1/object/images', lose, { times: 1 });
+    await a.evaluate((id) => journals.remove(id), day.id);
+    for (let i = 0; i < 2; i += 1) await a.evaluate(() => syncing.sync());
+    await sync(a, b);
+    assert.equal((await same(a, b)).images.length, 0);
+    assert.ok(lost >= 5, `only ${lost} were lost`);
+  },
+
+  async 'the same day begun on two devices becomes one'() {
+    const { a, b } = await pair();
+    await Promise.all([offline(a), offline(b)]);
+    await makeDay(a, '2026-03-09', 'morning on A');
+    const onB = await makeDay(b, '2026-03-09', 'evening on B', 'blue');
+    await b.evaluate((id) => journals.update(id, { pnlCents: 4200, missed: 'a long one', tags: ['OTE'] }), onB.id);
+    await Promise.all([offline(a, false), offline(b, false)]);
+    await sync(a, b, a, b);
+    const all = await same(a, b);
+    assert.deepEqual([all.journals.length, all.trades.length, all.images.length], [1, 2, 2]);
+    const day = await dayOf(a, '2026-03-09');
+    assert.match(day.words, /morning on A/);
+    assert.match(day.words, /evening on B/);
+    for (const { id } of all.images) assert.ok(day.words.includes(`[${id}]`));
+    assert.deepEqual([day.trades.length, day.journal.pnlCents, day.journal.missed, day.journal.tags], [2, 4200, 'a long one', ['OTE']]);
+  },
+
+  async 'the same day begun on two devices that sync at the same moment'() {
+    for (let i = 0; i < 3; i += 1) {
+      const { a, b } = await pair();
+      await Promise.all([makeDay(a, '2026-03-09', 'AAA'), makeDay(b, '2026-03-09', 'BBB', 'blue')]);
+      await Promise.all([a, b].map((page) => page.evaluate(() => syncing.sync())));
+      await sync(a, b, a, b);
+      const all = await same(a, b);
+      assert.deepEqual([all.journals.length, all.trades.length, all.images.length], [1, 2, 2]);
+      assert.match((await dayOf(a, '2026-03-09')).words, /AAA[^]*BBB|BBB[^]*AAA/);
+    }
+  },
+
+  async 'the same day edited on two devices keeps both'() {
+    const { a, b } = await pair();
+    const day = await makeDay(a, '2026-03-10', 'both know this');
+    await sync(a, b);
+    await Promise.all([offline(a), offline(b)]);
+    for (const [page, name] of [[a, 'A'], [b, 'B']]) {
+      await write(page, day.id, `only ${name} wrote this`);
+      await page.evaluate(async ([d, who]) => {
+        await journals.update(d.id, { missed: `missed by ${who}`, pnlCents: who === 'A' ? 100 : 200 });
+        await trades.update(d.trade, { management: `managed by ${who}`, ...(who === 'A' ? { setup: 'A only' } : { r: '2' }) });
+        await trades.create(d.id, { instrument: who });
+      }, [day, name]);
+    }
+    await Promise.all([offline(a, false), offline(b, false)]);
+    await sync(a, b, a, b);
+    await same(a, b);
+    const got = await dayOf(a, '2026-03-10');
+    for (const text of ['both know this', 'only A wrote this', 'only B wrote this']) assert.equal(got.words.split(text).length, 2, got.words);
+    assert.match(got.words, /P&L also entered: \+\$1\.00/);
+    assert.match(got.journal.missed, /missed by A/);
+    assert.match(got.journal.missed, /missed by B/);
+    assert.equal(got.trades.length, 3);
+    const trade = got.trades.find(({ id }) => id === day.trade);
+    assert.match(trade.management, /managed by A/);
+    assert.match(trade.management, /managed by B/);
+    assert.deepEqual([trade.setup, trade.r], ['A only', '2']);
+  },
+
+  async 'two days that trade dates'() {
+    const { a, b } = await pair();
+    const [one, two] = [await makeDay(a, '2026-03-11', 'one'), await makeDay(a, '2026-03-12', 'two', 'blue')];
+    const trade = (page, from, to) => page.evaluate(async ([x, y]) => {
+      const [{ date: dx }, { date: dy }] = [await journals.get(x), await journals.get(y)];
+      await journals.update(x, { date: '2026-12-30' });
+      await journals.update(y, { date: dx });
+      await journals.update(x, { date: dy });
+    }, [from.id, to.id]);
+    await sync(a, b);
+    await trade(a, one, two);
+    await sync(a, b);
+    assert.equal((await same(a, b)).journals.length, 2);
+    assert.match((await dayOf(b, '2026-03-12')).words, /^one/);
+
+    // Once more, while the other has written about one of them, before or after.
+    for (const first of [a, b]) {
+      const writer = first === a ? b : a;
+      await offline(writer);
+      const late = async () => write(writer, one.id, `late ${first === a ? 1 : 2}`);
+      if (first === a) { await trade(first, one, two); await late(); } else { await late(); await trade(first, one, two); }
+      await sync(first);
+      await offline(writer, false);
+      await sync(writer, first, writer);
+      const all = await same(a, b);
+      assert.equal(all.journals.length, 2, 'two days became one');
+      assert.match(all.journals.find(({ id }) => id === one.id).page.map(({ text }) => text).join(), new RegExp(`late ${first === a ? 1 : 2}`));
+    }
+  },
+
+  async 'a day deleted on one device and untouched on the other goes'() {
+    const { a, b } = await pair();
+    const day = await makeDay(a, '2026-03-16', 'to go');
+    await sync(a, b);
+    await offline(b);
+    await a.evaluate((id) => journals.remove(id), day.id);
+    await sync(a);
+    await offline(b, false);
+    await sync(b, a);
+    const all = await same(a, b);
+    assert.deepEqual([all.journals, all.trades, all.images], [[], [], []]);
+  },
+
+  async 'a day deleted on one device and written on at the other stays whole'() {
+    const edits = {
+      page: (d) => journals.update(d.id, { page: [{ text: 'still wanted' }, { image: d.image }] }),
+      trade: (d) => trades.create(d.id, { instrument: 'still wanted' }),
+      image: async (d) => images.add({ journalId: d.id, kind: 'entry', tradeId: d.trade, file: await picture('gold') }),
+    };
+    for (const [what, edit] of Object.entries(edits)) {
+      for (const deleterFirst of [true, false]) {
+        const { a, b } = await pair();
+        const day = await makeDay(a, '2026-03-17', 'before');
+        await sync(a, b);
+        await Promise.all([offline(a), offline(b)]);
+        await a.evaluate((id) => journals.remove(id), day.id);
+        await b.evaluate(`(${edit})(${JSON.stringify(day)})`);
+        await Promise.all([offline(a, false), offline(b, false)]);
+        await sync(...(deleterFirst ? [a, b, a, b] : [b, a, b, a]));
+        const all = await same(a, b);
+        const label = `${what}, ${deleterFirst ? 'deleted' : 'written'} first`;
+        assert.equal(all.journals.length, 1, label);
+        assert.equal(all.trades.length, what === 'trade' ? 2 : 1, label);
+        assert.equal(all.images.length, what === 'image' ? 2 : 1, label);
+        const fresh = await device(); // the files are really there, for a device that has nothing
+        await signIn(fresh, await a.evaluate(() => whose.account.email));
+        await sync(fresh);
+        await same(a, fresh);
+      }
+    }
+  },
+
+  async 'what was written before there was an account comes along'() {
+    const page = await device();
+    accountsOn = false;
+    await visit(page);
+    const day = await makeDay(page, '2026-04-01', 'from before');
+    await makeDay(page, '2026-04-02', 'also before', 'blue');
+    // As the form once kept it, with images and no page.
+    const old = await page.evaluate(async () => {
+      const { id } = await journals.create({ date: '2026-04-03', notes: 'old notes', premarket: { bias: 'up' } });
+      await images.add({ journalId: id, kind: 'premarket', file: await picture('green') });
+      await transactions.create({ type: 'expense', amountCents: 900, date: '2026-04-01', category: 'Resets' });
+      await tags.add('Early');
+      return id;
+    });
+    const before = await page.evaluate(() => everything('aevum'));
+    accountsOn = true;
+    await visit(page);
+    const email = newEmail();
+    assert.deepEqual(await signUp(page, email), { brought: 4 });
+    await sync(page);
+    const b = await device();
+    await signIn(b, email);
+    await sync(b);
+    const all = await same(page, b);
+    assert.deepEqual(all, before);
+    assert.deepEqual(await page.evaluate(() => everything('aevum')), before);
+
+    await page.evaluate(() => adopt.bringIn());
+    await sync(page, b);
+    assert.deepEqual(await same(page, b), before);
+    assert.equal(await page.evaluate(async () => (await adopt.deviceRecords()).isNew), false);
+
+    // A day deleted from the account, and then asked for again.
+    await page.evaluate(async ([x, y]) => { await journals.remove(x); await journals.remove(y); }, [day.id, old]);
+    await sync(page, b);
+    await page.evaluate(() => adopt.bringIn());
+    await sync(page, b);
+    assert.deepEqual((await same(page, b)).images, before.images);
+    const fresh = await device();
+    await signIn(fresh, email);
+    await sync(fresh);
+    await same(page, fresh);
+  },
+
+  async 'a day from before joins the one already in the account'() {
+    const email = newEmail();
+    const [a, b] = [await device(), await device()];
+    await signUp(a, email);
+    await makeDay(a, '2026-04-06', 'in the account');
+    await sync(a);
+    accountsOn = false;
+    await visit(b);
+    await makeDay(b, '2026-04-06', 'in the browser', 'blue');
+    const before = await b.evaluate(() => everything('aevum'));
+    accountsOn = true;
+    await visit(b);
+    assert.deepEqual(await signIn(b, email), { brought: 1 });
+    await sync(b, a, b);
+    for (let i = 0; i < 2; i += 1) {
+      const all = await same(a, b);
+      assert.deepEqual([all.journals.length, all.trades.length, all.images.length], [1, 2, 2]);
+      const { words } = await dayOf(a, '2026-04-06');
+      for (const text of ['in the account', 'in the browser']) assert.equal(words.split(text).length, 2, words);
+      await b.evaluate(() => adopt.bringIn());
+      await sync(b, a);
+    }
+    assert.deepEqual(await b.evaluate(() => everything('aevum')), before);
+  },
+
+  async 'signing out or in as someone else in the middle of a round mixes nothing'() {
+    const { a, b, email } = await pair();
+    await makeDay(a, '2026-04-07', 'of the first');
+    await sync(a);
+    // B is reading its rows when it signs out.
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    await b.context().route('**/rest/v1/records*', async (route) => { const response = await route.fetch(); await held; await route.fulfill({ response }).catch(() => {}); }, { times: 1 });
+    const second = newEmail();
+    const got = await b.evaluate(async ([e, p]) => {
+      const reading = syncing.sync();
+      await new Promise((resolve) => { setTimeout(resolve, 300); });
+      whose.setAccount(null);
+      window.release = reading;
+    }, [second, PASSWORD]);
+    release();
+    await b.evaluate(() => window.release);
+    assert.equal((await b.evaluate(() => everything('aevum'))).journals.length, 0, 'an account’s day went into the open');
+    assert.equal(got, undefined);
+
+    await signIn(b, email);
+    await sync(b);
+    await b.evaluate(async () => { await transactions.create({ type: 'expense', amountCents: 1, date: '2026-04-07', category: 'Other' }); });
+    let pass;
+    const waiting = new Promise((resolve) => { pass = resolve; });
+    await b.context().route('**/rest/v1/records*', async (route) => { const response = await route.fetch(); await waiting; await route.fulfill({ response }); }, { times: 1 });
+    await b.evaluate(() => { window.reading = syncing.sync(); });
+    await new Promise((resolve) => { setTimeout(resolve, 300); });
+    await signUp(b, second);
+    pass();
+    await b.evaluate(() => window.reading);
+    await sync(b);
+    const mine = await b.evaluate(() => everything());
+    assert.deepEqual([mine.journals, mine.transactions], [[], []]);
+    const fresh = await device();
+    await signIn(fresh, second);
+    await sync(fresh);
+    assert.deepEqual((await same(b, fresh)).transactions, []);
+  },
+
+  async 'odd letters that the account cannot hold do not stop the rest'() {
+    const { a, b } = await pair();
+    await a.evaluate(async () => {
+      const { id } = await journals.create({ date: '2026-04-08' });
+      await journals.update(id, { page: [{ text: 'before\u0000after \ud83d half' }] });
+    });
+    await sync(a, b);
+    assert.match((await dayOf(b, '2026-04-08')).words, /before.?after/);
+  },
+
+  async 'typing on a day while the other device writes on it loses nothing'() {
+    const { a, b } = await pair();
+    const day = await makeDay(a, '2026-05-04', 'start');
+    await sync(a, b);
+    await a.evaluate(async (date) => {
+      const [{ createDay }, { pageOf }] = await Promise.all([import('/js/sections/journal/day.js'), import('/js/sections/journal/earlier.js')]);
+      const journal = await journals.byDate(date);
+      window.day = createDay({ journal, blocks: pageOf(journal, []), back() {}, onMove() {}, onRemoved() {}, onLost() {} });
+      document.body.append(window.day.node);
+    }, '2026-05-04');
+    const sheet = a.locator('.page-sheet[contenteditable=true]');
+    await sheet.click();
+    await a.keyboard.press('Control+End');
+    const typed = [];
+    for (let i = 0; i < 6; i += 1) {
+      const text = `typed${i}`;
+      typed.push(text);
+      await a.keyboard.press('Enter');
+      await a.keyboard.type(text.slice(0, 3), { delay: 20 });
+      if (i === 3) await b.evaluate(async ([id]) => { const image = await images.add({ journalId: id, kind: 'page', file: await picture('gold') }); const { page } = await journals.get(id); await journals.update(id, { page: [...page, { image: image.id }] }); }, [day.id]);
+      else await write(b, day.id, `sent${i}`);
+      await sync(b);
+      // It comes in between two letters, or just after a pause long enough to be stored.
+      if (i % 2) await a.waitForTimeout(650);
+      const coming = a.evaluate(() => syncing.sync());
+      await a.keyboard.type(text.slice(3), { delay: 60 });
+      await coming;
+    }
+    await a.waitForTimeout(900);
+    const onSheet = await sheet.innerText();
+    await a.evaluate(() => window.day.destroy());
+    await sync(a, b, a);
+    const all = await same(a, b);
+    const { words } = await dayOf(b, '2026-05-04');
+    for (const text of ['start', ...typed, 'sent0', 'sent1', 'sent2', 'sent4', 'sent5']) {
+      assert.ok(words.includes(text), `${text} is lost:\n${words}`);
+      assert.ok(onSheet.includes(text), `${text} is not on the open sheet:\n${onSheet}`);
+    }
+    assert.equal(all.images.length, 2);
+    for (const { id } of all.images) assert.ok(words.includes(`[${id}]`), 'an image is off the page');
+  },
+
+  // ---------- The site itself, as a visitor meets it ----------
+
+  async 'or sign up leads through the animation to the four cards, and the visit goes on signed in'() {
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      const { page, errors } = await site({ width, height });
+      const email = newEmail();
+      await page.click('.signup');
+      await page.waitForSelector('.account-dialog');
+      await shot(page, `create-${width}`);
+      await page.fill('input[type=email]', email);
+      await page.fill('input[type=password]', 'short');
+      await page.click('.account-form button[type=submit]');
+      await page.getByText('Use at least 8 characters.').waitFor();
+      await page.fill('input[type=password]', PASSWORD);
+      await page.click('.account-form button[type=submit]');
+      await page.waitForFunction(() => document.documentElement.dataset.screen === 'descending', null, { timeout: 8000 });
+      await arrived(page);
+      assert.equal(await page.locator('.card').count(), 4);
+      assert.equal(await page.textContent('.dashboard-header .account-link'), 'Account');
+      await shot(page, `dashboard-${width}`);
+      await page.click('.dashboard-header .account-link');
+      await page.getByText('Everything is saved to your account.').waitFor();
+      await shot(page, `account-${width}`);
+      await page.keyboard.press('Escape');
+      await page.reload(); // still signed in, and not asked again
+      await page.waitForSelector('.scene.is-painted');
+      assert.equal(await page.locator('.signup').isVisible(), false);
+      await page.goto(`${SITE}/index.html#journal`);
+      await page.reload();
+      await page.click('.journal-add');
+      await page.locator('.journal-create button[type=submit]').click();
+      await page.locator('.page-sheet[contenteditable=true]').click();
+      await page.keyboard.type('Written signed in');
+      await page.waitForFunction(async () => (await import('/js/account/sync.js')).getStatus().state === 'saved'
+        && (await import('/js/account/sync.js')).countLeft().then((left) => left === 0), null, { timeout: 10000, polling: 300 });
+      // Another device: looks around, is asked, signs in where it stands, and sees it.
+      const other = await site({ width, height }, '#journal');
+      await other.page.waitForSelector('.journal-add');
+      assert.equal(await other.page.textContent('.shell-header .account-link'), 'Sign in');
+      await shot(other.page, `visitor-${width}`);
+      await other.page.click('.journal-add');
+      await other.page.getByText('Sign in to save your data').waitFor();
+      await shot(other.page, `choose-${width}`);
+      await other.page.getByRole('button', { name: 'Sign in with email' }).click();
+      await other.page.fill('input[type=email]', email);
+      await other.page.fill('input[type=password]', 'not the password');
+      await other.page.keyboard.press('Enter');
+      await other.page.getByText('do not match an account').waitFor();
+      await shot(other.page, `signin-${width}`);
+      await other.page.fill('input[type=password]', PASSWORD);
+      await other.page.keyboard.press('Enter');
+      await other.page.waitForSelector('.account-dialog', { state: 'detached' });
+      await other.page.locator('.journal-card[data-id]').click();
+      await other.page.getByText('Written signed in').waitFor();
+      // And out again: nothing of theirs stays behind.
+      await other.page.click('.shell-header .account-link');
+      await other.page.getByRole('button', { name: 'Sign out' }).click();
+      await other.page.waitForSelector('.signup', { timeout: 20000 });
+      assert.equal(await other.page.evaluate(async () => (await indexedDB.databases()).filter(({ name }) => name !== 'aevum').length), 0);
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth
+        || document.querySelector('.shell-sheet').scrollWidth > document.querySelector('.shell-sheet').clientWidth + 1);
+      assert.equal(wide, false, `too wide at ${width}`);
+      assert.deepEqual([...errors, ...other.errors].filter((text) => !/status of 400/.test(text)), []);
+    }
+  },
+
+  async 'with a mail to confirm first, its link goes in the same way'() {
+    ports.auth = ports.byMail;
+    const { page } = await site({ width: 1280, height: 800 });
+    const email = newEmail();
+    await page.click('.signup');
+    await page.fill('input[type=email]', email);
+    await page.fill('input[type=password]', PASSWORD);
+    await page.keyboard.press('Enter');
+    await page.getByText('Check your email').waitFor();
+    await page.goto(await letterTo(email));
+    await arrived(page);
+    assert.equal(await page.textContent('.dashboard-header .account-link'), 'Account');
+    assert.equal(new URL(page.url()).search, '');
+  },
+
+};
+
+async function isUp() {
+  const answers = await Promise.all([[ports.atOnce, '/settings'], [ports.byMail, '/settings'], [ports.rest, '/'], [ports.storage, '/status']]
+    .map(([port, url]) => fetch(`http://127.0.0.1:${port}${url}`).then(async (response) => response.ok && [port, await response.text()], () => null)));
+  if (!answers.every(Boolean)) return false;
+  // Which of the two sign-ins asks for a mail depends on how the stack was started.
+  for (const [port, text] of answers.slice(0, 2)) ports[JSON.parse(text).mailer_autoconfirm ? 'atOnce' : 'byMail'] = port;
+  return ports.atOnce !== ports.byMail;
+}
+
+(async () => {
+  if (!(await isUp())) {
+    console.log('skipped: no Supabase is running here. Start one with tests/supabase.sh');
+    return;
+  }
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(8787, resolve); });
+  await new Promise((resolve, reject) => { post.once('error', reject); post.listen(2525, '127.0.0.1', resolve); });
+  browser = await chromium.launch();
+  const wanted = process.argv[2] ?? '';
+  let failed = 0;
+  for (const [name, test] of Object.entries(tests)) {
+    if (!name.includes(wanted)) continue;
+    ports.auth = ports.atOnce;
+    accountsOn = true;
+    try {
+      await test();
+      console.log(`ok    ${name}`);
+    } catch (error) {
+      failed += 1;
+      console.log(`FAIL  ${name}\n${error.stack}`);
+    }
+    await Promise.all(contexts.map((made) => made.close()));
+    contexts = [];
+  }
+  await browser.close();
+  server.close();
+  post.close();
+  console.log(failed ? `${failed} failed` : 'All passed');
+  process.exitCode = failed ? 1 : 0;
+})();

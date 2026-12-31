@@ -25,6 +25,11 @@ const SIZES = [[1440, 900], [390, 844], [844, 390], [320, 568]];
 
 const server = http.createServer((request, response) => {
   const name = new URL(request.url, 'http://x').pathname;
+  if (name === '/js/config.js') { // no accounts, except where a test turns them on
+    response.writeHead(200, { 'content-type': 'text/javascript' });
+    response.end("export const SUPABASE = { url: '', key: '' };");
+    return;
+  }
   const file = path.join(ROOT, name === '/' ? 'index.html' : name);
   fs.readFile(file, (error, body) => {
     response.writeHead(error ? 404 : 200, { 'content-type': TYPES[path.extname(file)] ?? 'text/plain' });
@@ -50,7 +55,7 @@ const COUNTED = `
     return descent;
   }`;
 
-async function open({ size = [1440, 900], descent = COUNTED, wait = 'painted', ...options } = {}) {
+async function open({ size = [1440, 900], descent = COUNTED, wait = 'painted', accounts, search = '', ...options } = {}) {
   const context = await browser.newContext({
     viewport: { width: size[0], height: size[1] }, ...options,
   });
@@ -66,10 +71,33 @@ async function open({ size = [1440, 900], descent = COUNTED, wait = 'painted', .
   await page.route(/\/js\/sections\//, (route) => route.fulfill({
     contentType: 'text/javascript', body: 'export const createSection = () => ({ destroy() {} });',
   }));
-  await page.goto(address, { waitUntil: wait === 'commit' ? 'commit' : 'load' });
+  if (accounts) await turnOnAccounts(page, accounts);
+  await page.goto(address + search, { waitUntil: wait === 'commit' ? 'commit' : 'load' });
   if (wait === 'painted') await page.waitForSelector('.scene.is-painted');
   return page;
 }
+
+// Accounts at an address that does not exist. `door` is what openDoor() resolves to, `who` is
+// somebody signed in already. The popup and the syncing are stood in for, and only counted.
+async function turnOnAccounts(page, { door = false, who = null }) {
+  const script = (body) => (route) => route.fulfill({ contentType: 'text/javascript', body });
+  await page.route(/\/js\/config\.js$/, script("export const SUPABASE = { url: 'https://accounts.invalid', key: 'x' };"));
+  await page.route(/accounts\.invalid/, (route) => route.abort());
+  await page.route(/\/js\/account\/sync\.js$/, script('export const startSync = () => { window.syncs = (window.syncs ?? 0) + 1; };'));
+  await page.route(/\/js\/account\/door\.js$/, script(`
+    import { setAccount } from '../data/whose.js';
+    export const accountLink = () => null;
+    export async function openDoor({ view }) {
+      (window.doors ??= []).push(view);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      if (${door}) setAccount({ id: 'x', email: 'a@b.c' });
+      return ${door};
+    }`));
+  if (who) await page.addInitScript((given) => localStorage.setItem('aevum-account', JSON.stringify(given)), who);
+}
+
+const WHO = { id: 'x', email: 'a@b.c' };
+const doors = (page) => page.evaluate(() => window.doors ?? []);
 
 const screenIs = (page, name) => page.waitForFunction(
   (wanted) => document.documentElement.dataset.screen === wanted, name, { timeout: 20000 },
@@ -109,7 +137,7 @@ async function checkFits(page, where) {
   const over = await page.evaluate(() => {
     const boxes = [document.documentElement, document.body, document.getElementById('dashboard')];
     const wide = boxes.some((box) => box.scrollWidth > box.clientWidth + 1);
-    const text = [...document.querySelectorAll('.enter, .name, #dashboard *')].filter((el) => {
+    const text = [...document.querySelectorAll('.enter, .signup, .name, #dashboard *')].filter((el) => {
       const { left, right, width } = el.getBoundingClientRect();
       return width && el.innerText?.trim() && (left < -1 || right > innerWidth + 1);
     });
@@ -287,7 +315,87 @@ const tests = {
     assert.equal(await page.locator('.enter').isVisible(), true);
     assert.equal(await page.locator('#dashboard').isVisible(), false);
   },
+
+  async 'signing up goes down to the dashboard without another press'() {
+    const page = await open({ accounts: { door: true } });
+    await page.click('.signup');
+    await arrived(page);
+    await checkCards(page);
+    assert.deepEqual(await doors(page), ['create']);
+    assert.equal(await plays(page), 1);
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'closing the popup leaves the entrance working'() {
+    const page = await open({ accounts: { door: false } });
+    await page.click('.signup');
+    await page.waitForFunction(() => window.doors?.length === 1);
+    await page.evaluate(() => document.activeElement.blur());
+    await page.waitForFunction(() => document.activeElement.className === 'signup');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.screen), 'entrance');
+    await page.click('.enter');
+    await arrived(page);
+    assert.equal(await plays(page), 1);
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'sign up pressed before anything is ready is remembered'() {
+    const page = await open({ accounts: { door: true }, wait: 'commit' });
+    await page.waitForSelector('.signup', { state: 'attached' });
+    await page.evaluate(() => document.querySelector('.signup').click());
+    await arrived(page);
+    assert.deepEqual(await doors(page), ['create']);
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'sign up is hidden from whoever is signed in, and their records are synced'() {
+    const page = await open({ accounts: { who: WHO }, wait: 'commit' });
+    await page.waitForSelector('.enter', { state: 'attached' });
+    assert.equal(await page.locator('.signup').isVisible(), false); // nor before the scripts
+    await page.waitForFunction(() => window.syncs === 1, null, { timeout: 15000 });
+    assert.equal(await page.locator('.signup').isVisible(), false);
+    assert.equal(await page.locator('.enter').isVisible(), true);
+
+    const direct = await open({ accounts: { who: WHO }, search: '#journal', wait: 'load' });
+    await direct.waitForFunction(() => window.syncs === 1, null, { timeout: 15000 });
+    assert.deepEqual([...page.errors, ...direct.errors], []);
+  },
+
+  async 'a link from a message opens the popup over the entrance, then goes in'() {
+    const failed = await open({ accounts: { door: false }, search: '#error=access_denied&error_code=otp_expired' });
+    await failed.waitForFunction(() => window.doors?.length === 1);
+    await failed.waitForTimeout(500);
+    assert.deepEqual(await doors(failed), ['link']);
+    assert.equal(await failed.locator('.enter').isVisible(), true);
+
+    const page = await open({ accounts: { door: true }, search: '?code=abc' });
+    await arrived(page);
+    assert.deepEqual(await doors(page), ['link']);
+    assert.deepEqual([...failed.errors, ...page.errors], []);
+  },
 };
+
+for (const size of [[1440, 900], [390, 844], [360, 640], [844, 390]]) {
+  tests[`sign up sits under ENTER at ${size.join('x')}`] = async () => {
+    const small = size[0] < 1000;
+    const options = { size, hasTouch: small, isMobile: small };
+    const measure = (page) => page.evaluate(() => ['.name', '.enter', '.signup', '.signup span']
+      .map((what) => document.querySelector(what).getBoundingClientRect().toJSON()));
+    const page = await open({ ...options, accounts: {} });
+    const without = await open(options);
+    await Promise.all([page, without].map((each) => each.waitForTimeout(3000)));
+    const [name, enter, button, words] = await measure(page);
+    assert.equal(await page.getByRole('button', { name: 'or sign up', exact: true }).isVisible(), true);
+    assert.ok(button.top >= enter.bottom + 7 && button.bottom <= size[1], 'it is not under ENTER');
+    assert.ok(button.height >= 44 && button.width >= 44, 'it is too small to touch');
+    const middle = (box) => box.left + box.width / 2;
+    assert.ok(Math.abs(middle(words) - middle(enter)) < 1.5, 'it is not centred');
+    await checkFits(page, 'the entrance');
+    assert.equal(await without.locator('.signup').isVisible(), false); // no accounts, no way to make one
+    assert.deepEqual((await measure(without)).slice(0, 2), [name, enter], 'ENTER or the name moved');
+    assert.deepEqual([...page.errors, ...without.errors], []);
+  };
+}
 
 for (const size of SIZES) {
   tests[`both screens fit ${size.join('x')}`] = async () => {
