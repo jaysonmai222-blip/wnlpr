@@ -18,6 +18,12 @@ Class names start with the section: `journal-…`, `calendar-…`, `expenses-…
 
 One open sheet to write on through the day, with images pasted among the lines (`page.js`). Under it the result: the P&L by hand, or trades that add up to it. Everything else is folded away under "More", and opens by itself where something is filled in. Nothing else is asked. An image taken off the page can be put back for a moment, and is deleted from the store only after the day is left.
 
+## Backtesting
+
+`#backtest`, reached from the corner of the Journal, is the Journal's pages on other records. `js/sections/journal/books.js` describes both books (`JOURNAL`, `BACKTEST`: records, words, what stands in the address), and every page in `js/sections/journal/` is given one as `book`. The same day may be tested many times, so a backtest's address holds its id, not its date.
+
+Backtests are in stores of their own (`backtests`, `backtestTrades`, `backtestImages`; the list is `BOOKS` in `js/data/schema.js`), with the same fields as below. `store.js` offers them as `backtestBook.journals`, `.trades`, `.images` and `.subscribe`. The plain `journals`, `trades` and `images` are the Journal alone, so the Calendar and every total can never see a backtest. Only the list of tag names is shared.
+
 ## Data (`js/data/`)
 
 The Journal is the only source of trading results. Records are kept in an account and, for the pages to read and write, in IndexedDB in the browser ([ACCOUNTS.md](ACCOUNTS.md) says how the two are kept the same). All of it goes through `js/data/store.js`; no section touches IndexedDB. All calls are async and validate what they are given, rejecting with `DataError` (`.code`, `.field`, a readable `.message`).

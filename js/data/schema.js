@@ -42,7 +42,33 @@ export const MIGRATIONS = [
     db.createObjectStore('waiting', { keyPath: 'id' }); // images whose bytes are still to come
     db.createObjectStore('meta', { keyPath: 'key' });
   },
+  // Backtests, in stores of their own so that nothing of them can turn up in the Journal.
+  (db, transaction) => {
+    db.createObjectStore('backtests', { keyPath: 'id' });
+    for (const name of ['backtestTrades', 'backtestImages']) {
+      const store = db.createObjectStore(name, { keyPath: 'id' });
+      store.createIndex('journalId', 'journalId');
+      store.createIndex('place', ['journalId', 'order']);
+      if (name === 'backtestImages') store.createIndex('tradeId', 'tradeId');
+    }
+    // Until now this browser passed over backtests sent by other devices, so the account is read anew.
+    transaction.objectStore('meta').delete('cursor');
+  },
 ];
+
+// The Journal and the backtests are two books of the same make: days, their trades and their images,
+// each in a store of its own. A day comes once in the Journal; it may be tested many times.
+export const BOOKS = [
+  { journals: 'journals', trades: 'trades', images: 'images', oneADay: true },
+  { journals: 'backtests', trades: 'backtestTrades', images: 'backtestImages', oneADay: false },
+];
+const ROLES = ['journals', 'trades', 'images'];
+export const bookOf = (store) => BOOKS.find((book) => ROLES.some((role) => book[role] === store));
+/** 'journals', 'trades' or 'images', whichever book the store is in; otherwise undefined. */
+export const roleOf = (store) => ROLES.find((role) => BOOKS.some((book) => book[role] === store));
+
+// In the order they are sent to an account: nothing before the day it belongs to.
+export const EVERYTHING = [...BOOKS.flatMap((book) => ROLES.map((role) => book[role])), 'tags', 'transactions'];
 
 const SHORT = 200;
 const LONG = 20000;

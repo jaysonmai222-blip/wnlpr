@@ -73,7 +73,7 @@ The entrance is `<main class="scene">`: three canvases (`#far`, `#back`, `#front
 
 ## Status
 
-- Built: entrance, descent, dashboard, the zoom into a card, Journal, Calendar and Expenses.
+- Built: entrance, descent, dashboard, the zoom into a card, Journal, Backtesting, Calendar and Expenses.
 - Refinement is a placeholder on purpose; jay has larger plans for it.
 - Records live in a database in the browser (IndexedDB), which is what the pages read and write. Signed in, that database is the account's and is kept the same as Supabase: [ACCOUNTS.md](ACCOUNTS.md). Visitors can browse and change nothing.
 

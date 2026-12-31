@@ -1,7 +1,7 @@
 // The connection to IndexedDB, transactions, and word of changes to this tab and the others.
 
 import { DataError } from './errors.js';
-import { MIGRATIONS } from './schema.js';
+import { EVERYTHING, MIGRATIONS } from './schema.js';
 import { account, databaseOf, isVisitor, onAccount } from './whose.js';
 
 export const OUTBOX = 'outbox'; // what the account has not been told yet: { key: [store, id], mark }
@@ -218,5 +218,5 @@ onAccount(() => {
   channel?.close();
   channel = undefined;
   if (listeners.size) openChannel();
-  for (const store of ['journals', 'trades', 'images', 'tags', 'transactions']) tell({ store, id: null });
+  for (const store of EVERYTHING) tell({ store, id: null });
 });

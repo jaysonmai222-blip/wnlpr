@@ -2,6 +2,7 @@
 // original is left alone until its owner removes it.
 
 import { ask, openDatabase, write } from '../data/database.js';
+import { BOOKS } from '../data/schema.js';
 import { DEVICE, account } from '../data/whose.js';
 import { mergeJournals, ownImages } from './merge.js';
 
@@ -19,7 +20,8 @@ async function withDevice(work) {
 
 /** { days, payments, isNew }: isNew when some of it has not been copied into this account yet. */
 export const deviceRecords = () => withDevice(async (get) => {
-  const [days, payments] = [await get('journals'), await get('transactions')];
+  const days = (await Promise.all(BOOKS.map(({ journals }) => get(journals)))).flat();
+  const payments = await get('transactions');
   const stamp = [...days, ...payments].reduce((last, { updatedAt }) => Math.max(last, updatedAt), 0);
   return {
     days: days.length, payments: payments.length, stamp,
@@ -32,24 +34,26 @@ export const deviceRecords = () => withDevice(async (get) => {
 export async function bringIn() {
   const { stamp } = await deviceRecords();
   await withDevice(async (get, ofDay) => {
-    for (const journal of await get('journals')) {
-      const [trades, images] = [await ofDay('trades', journal.id), await ofDay('images', journal.id)];
-      await write(['journals', 'trades', 'images'], async (store, changed) => {
-        const there = await ask(store('journals').get(journal.id))
-          ?? await ask(store('journals').index('date').get(journal.date));
-        const day = there ? mergeJournals(there, journal, {
-          keptImages: ownImages(await ask(store('images').index('journalId').getAll(there.id)), there.id),
-          otherImages: ownImages(images, journal.id),
-        }) : journal;
-        if (day !== there) await ask(store('journals').put(day));
-        for (const [name, records] of [['trades', trades], ['images', images]]) {
-          for (const record of records) {
-            if (await ask(store(name).getKey(record.id))) continue;
-            await ask(store(name).put({ ...record, journalId: day.id }));
+    for (const book of BOOKS) {
+      for (const journal of await get(book.journals)) {
+        const [trades, images] = [await ofDay(book.trades, journal.id), await ofDay(book.images, journal.id)];
+        await write([book.journals, book.trades, book.images], async (store, changed) => {
+          const there = await ask(store(book.journals).get(journal.id))
+            ?? (book.oneADay ? await ask(store(book.journals).index('date').get(journal.date)) : undefined);
+          const day = there ? mergeJournals(there, journal, {
+            keptImages: ownImages(await ask(store(book.images).index('journalId').getAll(there.id)), there.id),
+            otherImages: ownImages(images, journal.id),
+          }) : journal;
+          if (day !== there) await ask(store(book.journals).put(day));
+          for (const [name, records] of [[book.trades, trades], [book.images, images]]) {
+            for (const record of records) {
+              if (await ask(store(name).getKey(record.id))) continue;
+              await ask(store(name).put({ ...record, journalId: day.id }));
+            }
           }
-        }
-        for (const name of ['journals', 'trades', 'images']) changed({ store: name, id: null, journalId: day.id });
-      });
+          for (const name of [book.journals, book.trades, book.images]) changed({ store: name, id: null, journalId: day.id });
+        });
+      }
     }
     const [payments, tags] = [await get('transactions'), await get('tags')];
     await write(['transactions', 'tags'], async (store, changed) => {

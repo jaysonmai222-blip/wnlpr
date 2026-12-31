@@ -4,7 +4,6 @@
 import { formatDate } from '../../data/dates.js';
 import { editMoney, formatMoney, parseMoney } from '../../data/money.js';
 import { dayResult } from '../../data/results.js';
-import { images, journals, subscribe, trades } from '../../data/store.js';
 import { isVisitor } from '../../data/whose.js';
 import { ARROW, drawing } from '../../marks.js';
 import { button, confirm, el, field, input, notify, textarea } from '../../ui.js';
@@ -23,9 +22,9 @@ const PAUSE = 60; // ms; one change often comes as several
 
 let made = 0;
 
-function backLink(back) {
+function backLink(back, label) {
   return el('button', { type: 'button', class: 'journal-back', 'data-browse': true, onclick: back },
-    drawing('journal-arrow', 'path', { d: ARROW }, '0 0 48 14'), 'All journals');
+    drawing('journal-arrow', 'path', { d: ARROW }, '0 0 48 14'), label);
 }
 
 // The day as it stands on the cards, only larger. Said in one piece to a screen reader.
@@ -47,10 +46,10 @@ function dateHeading() {
 }
 
 /** Shown at the address of a day that has no journal; the Calendar sends people here. */
-export function createOffer({ date, back, onCreated }) {
+export function createOffer({ book: { journals, words }, date, back, onCreated }) {
   const heading = dateHeading();
   heading.set(date);
-  const begin = button('Create journal', async () => {
+  const begin = button(words.submit, async () => {
     begin.disabled = true;
     try {
       await journals.create({ date });
@@ -64,9 +63,9 @@ export function createOffer({ date, back, onCreated }) {
     onCreated();
   }, { kind: 'solid' });
   return {
-    node: el('div', { class: 'journal-day' }, backLink(back), el('header', { class: 'journal-day-head' }, heading.node),
+    node: el('div', { class: 'journal-day' }, backLink(back, words.all), el('header', { class: 'journal-day-head' }, heading.node),
       el('div', { class: 'journal-offer' }, el('p', { class: 'ui-text' }, 'This day has no journal yet.'), begin)),
-    date,
+    key: date,
     focus: () => heading.node.focus({ preventScroll: true }),
     destroy() {},
   };
@@ -74,10 +73,11 @@ export function createOffer({ date, back, onCreated }) {
 
 /**
  * blocks: what is on the page, see page.js.
- * onMove(date) after the journal was given another day, onRemoved() after it was deleted here,
+ * onMove(journal) after the journal was given another day, onRemoved() after it was deleted here,
  * onLost() if it was deleted somewhere else.
  */
-export function createDay({ journal: first, blocks, back, onMove, onRemoved, onLost }) {
+export function createDay({ book, journal: first, blocks, back, onMove, onRemoved, onLost }) {
+  const { journals, trades, images, subscribe, words } = book;
   const { id } = first;
   let journal = first; // as last read from the store
   let gone = false;
@@ -176,6 +176,7 @@ export function createDay({ journal: first, blocks, back, onMove, onRemoved, onL
   // ---------- The page ----------
 
   const page = createPage({
+    book,
     journalId: id,
     value: blocks,
     onchange: (next, pause) => autosave.set('page', next, pause),
@@ -187,7 +188,7 @@ export function createDay({ journal: first, blocks, back, onMove, onRemoved, onL
   // ---------- The date ----------
 
   // Not part of the autosave: a day that is taken must not hold up everything else.
-  const day = field('Date', input({ type: 'date', value: first.date, required: true }));
+  const day = field(words.date, input({ type: 'date', value: first.date, required: true }));
   let typing = false; // a year typed digit by digit passes through 0002 and 0202
   day.control.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') move();
@@ -225,7 +226,7 @@ export function createDay({ journal: first, blocks, back, onMove, onRemoved, onL
     if (next.date === before) return;
     heading.set(next.date);
     if (!typing) day.control.value = next.date;
-    onMove(next.date);
+    onMove(next);
   }
 
   // ---------- The result ----------
@@ -236,13 +237,13 @@ export function createDay({ journal: first, blocks, back, onMove, onRemoved, onL
   const number = el('span', { class: 'journal-result-trades' });
   const result = el('p', { class: 'journal-result' }, status, figure, number);
 
-  const byHand = bound('Realized P&L', input({ placeholder: 'Not recorded' }), 'pnlCents', {
+  const byHand = bound(words.pnl, input({ placeholder: 'Not recorded' }), 'pnlCents', {
     parse: parseMoney, show: editMoney, hint: 'Leave empty if unrecorded. $0 means a recorded break-even day.',
   });
   const sum = el('output', { class: 'journal-sum' });
   const from = el('span', { class: 'ui-hint' });
   const kept = el('span', { class: 'ui-hint' });
-  const sumLabel = el('span', { class: 'ui-label', id: `journal-sum-${made}` }, 'Realized P&L');
+  const sumLabel = el('span', { class: 'ui-label', id: `journal-sum-${made}` }, words.pnl);
   sum.setAttribute('aria-labelledby', sumLabel.id);
   const added = el('div', { class: 'ui-field' }, sumLabel, sum, from, kept);
 
@@ -341,15 +342,15 @@ export function createDay({ journal: first, blocks, back, onMove, onRemoved, onL
       const parts = [listed.length && count(listed.length, 'trade'), pictures.length && count(pictures.length, 'screenshot')]
         .filter(Boolean);
       const sure = await confirm({
-        title: 'Delete this journal?',
+        title: words.removeTitle,
         text: `${formatDate(journal.date, 'long')}${parts.length ? `, with its ${parts.join(' and ')},` : ''} will be deleted. This cannot be undone.`,
-        action: 'Delete journal',
+        action: words.removeAction,
       });
       if (!sure || gone) return;
       await flush(); // nothing may be written to it once it is gone
       deleting = true;
       await journals.remove(id);
-      notify('Journal deleted.');
+      notify(words.removed);
       onRemoved();
     } catch (error) {
       deleting = false;
@@ -359,7 +360,7 @@ export function createDay({ journal: first, blocks, back, onMove, onRemoved, onL
 
   // ---------- Putting it together ----------
 
-  const deals = createTrades({ journalId: id });
+  const deals = createTrades({ book, journalId: id });
   const extra = [long('Missed opportunities', 'missed', { rows: 2 }), long('Rule violations', 'violations', { rows: 2 }),
     long('Hypothetical outcome', 'hypothetical', { rows: 2 })];
   const used = first.tags.length || first.sessions.length || first.instruments.length
@@ -368,21 +369,21 @@ export function createDay({ journal: first, blocks, back, onMove, onRemoved, onL
     el('summary', {}, 'More, if you want it'),
     el('div', { class: 'journal-more-fields' }, day.node, ...lists, tagField),
     el('div', { class: 'journal-apart' },
-      el('p', { class: 'journal-apart-text' }, 'What is written here never changes a realized P&L.'),
+      el('p', { class: 'journal-apart-text' }, words.apart),
       el('div', { class: 'journal-apart-fields' }, extra.map((each) => each.node))));
 
   const label = `journal-results-${made}`;
   const node = el('div', { class: 'journal-day' },
-    backLink(leave),
+    backLink(leave, words.all),
     el('header', { class: 'journal-day-head' }, heading.node, result),
     page.node,
     el('section', { class: 'journal-section journal-overview', 'aria-labelledby': label },
-      el('h2', { class: 'journal-heading', id: label }, 'Done for the day?'),
+      el('h2', { class: 'journal-heading', id: label }, words.done),
       el('div', { class: 'journal-overview-facts' }, byHand.node, added),
       el('div', { class: 'journal-overview-trades' },
-        el('p', { class: 'ui-hint' }, 'Or add your trades, and they add up to the day’s result.'), deals.node)),
+        el('p', { class: 'ui-hint' }, words.addUp), deals.node)),
     more,
-    el('div', { class: 'journal-end' }, button('Delete this journal', remove, { kind: 'danger' })),
+    el('div', { class: 'journal-end' }, button(words.remove, remove, { kind: 'danger' })),
     saveState);
 
   heading.set(first.date);
@@ -393,7 +394,7 @@ export function createDay({ journal: first, blocks, back, onMove, onRemoved, onL
 
   return {
     node,
-    get date() { return journal.date; },
+    get key() { return book.keyOf(journal); },
     focus: () => heading.node.focus({ preventScroll: true }),
     /** Stores what is still waiting; resolves when that is done. */
     destroy() {
