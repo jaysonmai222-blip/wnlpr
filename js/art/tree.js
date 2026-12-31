@@ -6,7 +6,8 @@ const INK = '22, 19, 15';
 
 // Each limb is a run of [x, y, width]: x and y as fractions of the page, width as a
 // fraction of layout.unit. wash < 1 paints it paler, as a limb further back.
-// shoots: how many side branches it carries. knots: [distance along 0..1, across -1..1, size].
+// shoots: how many side branches it carries.
+// root: where the limb begins inside its parent, running with the parent's grain before it turns out.
 const WIDE = [
   {
     wash: 0.3, shoots: 5,
@@ -18,25 +19,28 @@ const WIDE = [
   },
   {
     shoots: 6,
+    root: [[0.826, 0.78, 0.02], [0.838, 0.72, 0.044]],
     points: [[0.835, 0.67, 0.042], [0.868, 0.6, 0.03], [0.912, 0.565, 0.025], [0.93, 0.48, 0.021], [0.968, 0.44, 0.016], [0.978, 0.36, 0.011], [1.03, 0.31, 0.006]],
   },
   {
     shoots: 6,
+    root: [[0.795, 0.44, 0.02], [0.796, 0.38, 0.042]],
     points: [[0.797, 0.33, 0.04], [0.838, 0.235, 0.027], [0.825, 0.15, 0.022], [0.868, 0.085, 0.016], [0.88, -0.03, 0.01]],
   },
   {
     shoots: 5,
+    root: [[0.69, 0.13, 0.012], [0.64, 0.12, 0.024]],
     points: [[0.6, 0.128, 0.026], [0.553, 0.066, 0.017], [0.51, 0.05, 0.013], [0.475, -0.03, 0.008]],
   },
   {
     shoots: 5,
+    root: [[0.37, 0.073, 0.006], [0.325, 0.082, 0.013]],
     points: [[0.29, 0.09, 0.016], [0.238, 0.14, 0.012], [0.212, 0.215, 0.0095], [0.178, 0.25, 0.007], [0.168, 0.335, 0.0045], [0.138, 0.385, 0.0015]],
   },
   {
-    trunk: true, shoots: 15, from: 0.5,
-    knots: [[0.2, 0.3, 0.85], [0.47, 0.2, 0.5]],
+    trunk: true, shoots: 15, from: 0.54,
     points: [
-      [0.834, 0.99, 0.15], [0.828, 0.92, 0.122], [0.812, 0.81, 0.094], [0.838, 0.7, 0.088], [0.842, 0.62, 0.074], [0.808, 0.52, 0.071],
+      [0.838, 1.1, 0.19], [0.832, 0.99, 0.142], [0.828, 0.92, 0.12], [0.812, 0.81, 0.094], [0.838, 0.7, 0.088], [0.842, 0.62, 0.074], [0.808, 0.52, 0.071],
       [0.792, 0.43, 0.058], [0.803, 0.345, 0.062], [0.778, 0.255, 0.048], [0.727, 0.19, 0.043], [0.672, 0.105, 0.036],
       [0.608, 0.132, 0.034], [0.548, 0.112, 0.026], [0.492, 0.06, 0.024], [0.415, 0.098, 0.021], [0.36, 0.068, 0.017],
       [0.285, 0.092, 0.015], [0.222, 0.062, 0.011], [0.15, 0.112, 0.009], [0.1, 0.095, 0.006], [0.045, 0.165, 0.002],
@@ -51,25 +55,28 @@ const NARROW = [
   },
   {
     shoots: 0,
+    root: [[0.87, 0.7, 0.014], [0.915, 0.645, 0.028]],
     points: [[0.94, 0.6, 0.03], [0.965, 0.535, 0.022], [1.04, 0.5, 0.015]],
   },
   {
     shoots: 4,
+    root: [[0.972, 0.36, 0.012], [0.956, 0.3, 0.032]],
     points: [[0.93, 0.25, 0.036], [0.985, 0.17, 0.026], [0.95, 0.09, 0.02], [0.99, 0.03, 0.014], [0.96, -0.03, 0.01]],
   },
   {
     shoots: 5,
+    root: [[0.75, 0.1, 0.01], [0.68, 0.11, 0.02]],
     points: [[0.62, 0.118, 0.022], [0.53, 0.06, 0.016], [0.45, 0.05, 0.012], [0.37, -0.02, 0.008]],
   },
   {
     shoots: 3,
+    root: [[0.36, 0.072, 0.006], [0.3, 0.088, 0.013]],
     points: [[0.245, 0.083, 0.014], [0.135, 0.135, 0.01], [0.1, 0.19, 0.007], [0.045, 0.22, 0.0045], [0.035, 0.29, 0.0015]],
   },
   {
-    trunk: true, shoots: 9, from: 0.52,
-    knots: [[0.23, 0.3, 0.75]],
+    trunk: true, shoots: 9, from: 0.56,
     points: [
-      [0.885, 0.99, 0.15], [0.865, 0.925, 0.115], [0.815, 0.835, 0.086], [0.832, 0.75, 0.08], [0.9, 0.665, 0.068], [0.958, 0.585, 0.062],
+      [0.89, 1.09, 0.17], [0.876, 0.99, 0.13], [0.86, 0.925, 0.106], [0.815, 0.835, 0.086], [0.832, 0.75, 0.08], [0.9, 0.665, 0.068], [0.958, 0.585, 0.062],
       [0.942, 0.49, 0.052], [0.968, 0.4, 0.054], [0.935, 0.31, 0.046], [0.945, 0.235, 0.044], [0.86, 0.165, 0.037], [0.76, 0.095, 0.032],
       [0.63, 0.12, 0.028], [0.51, 0.1, 0.022], [0.41, 0.055, 0.02], [0.285, 0.092, 0.015], [0.18, 0.07, 0.011], [0.08, 0.115, 0.008], [-0.04, 0.1, 0.004],
     ],
@@ -77,7 +84,51 @@ const NARROW = [
 ];
 
 export function paintTree(layout) {
-  const { w, h, dpr } = layout;
+  const canvas = sheet(layout);
+  const distant = sheet(layout);
+  const rand = seeded(23);
+  const noise = makeNoise(seeded(59));
+  const brush = { ctx: canvas.getContext('2d'), noise, layout, blots: makeBlots(noise) };
+  const far = { ...brush, ctx: distant.getContext('2d') };
+
+  // Plan the whole tree first: what grows depends on what is already there.
+  const twigs = [];
+  const limbs = (layout.narrow ? NARROW : WIDE).map((limb, i) => {
+    const path = traceLimb(limb, layout, noise, i * 31.7);
+    const shoots = growShoots(path, limb, layout, i, twigs);
+    const moss = limb.wash ? [] : planMoss(path, limb, { noise, rand, layout });
+    const painted = limb.root ? traceLimb(limb, layout, noise, i * 31.7, limb.root) : path;
+    return { limb, path, painted, shoots, moss, seed: i * 17.3 };
+  });
+  const main = limbs.filter((l) => !l.limb.wash);
+  pruneBridges(main);
+  fillBareWood(main, twigs, layout);
+
+  // Each distant limb is painted whole on its own sheet, then laid down once as pale wash,
+  // so its strokes do not darken where they cross.
+  for (const l of limbs) {
+    if (!l.limb.wash) continue;
+    const own = sheet(layout);
+    paintBranch({ ...brush, ctx: own.getContext('2d') }, l);
+    stampSheet(far.ctx, own, l.limb.wash);
+  }
+  // The dark tree is dry-brushed; keep the pale limbs from showing through its streaks.
+  for (const l of main) clearBehind(far, l.painted, 0.6);
+
+  for (const l of main) {
+    paintBranch(brush, l);
+    paintMoss(brush, l.moss);
+  }
+  for (const l of main) if (l.limb.root) paintJoint(brush, l.painted, l.seed);
+
+  const live = limbs.flatMap((l) => l.shoots);
+  const heavy = main.flatMap((l) => l.path.filter((p, k) => k % 3 === 0 && p.width > layout.unit * 0.014));
+  const { anchors, hanging } = hangLeaves(far, rand, live, heavy);
+  paintMist(far);
+  return { canvas, distant, anchors, hanging };
+}
+
+function sheet({ w, h, dpr }) {
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(w * dpr);
   canvas.height = Math.round(h * dpr);
@@ -85,45 +136,24 @@ export function paintTree(layout) {
   ctx.scale(dpr, dpr);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
+  return canvas;
+}
 
-  const rand = seeded(layout.narrow ? 3 : 1); // chosen by eye
-  const noise = makeNoise(seeded(59));
-  const brush = { ctx, noise, rand, layout };
-  const twigs = [];
-  const heavy = [];
-  const distant = document.createElement('canvas');
+function stampSheet(ctx, source, alpha) {
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(source, 0, 0);
+  ctx.restore();
+}
 
-  for (const [i, limb] of (layout.narrow ? NARROW : WIDE).entries()) {
-    const path = traceLimb(limb, layout, noise, i * 31.7);
-    if (!limb.wash) heavy.push(...path.filter((p, k) => k % 3 === 0 && p.width > layout.unit * 0.014));
-    const grown = growShoots(path, limb, layout, rand, twigs);
-    // A distant limb is painted whole on its own sheet, then laid down once as pale wash,
-    // so its strokes do not darken where they cross.
-    let target = brush;
-    if (limb.wash) {
-      distant.width = canvas.width;
-      distant.height = canvas.height;
-      const sheet = distant.getContext('2d');
-      sheet.scale(dpr, dpr);
-      sheet.lineCap = sheet.lineJoin = 'round';
-      target = { ...brush, ctx: sheet };
-    }
-    // Twigs go under their limb so every joint is covered by the heavier stroke.
-    for (const twig of grown) paintTwig(target, twig);
-    clearBehind(target, path);
-    paintLimb(target, path, limb, i * 17.3);
-    if (limb.wash) {
-      ctx.save();
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.globalAlpha = limb.wash;
-      ctx.drawImage(distant, 0, 0);
-      ctx.restore();
-    } else {
-      paintMoss(brush, path, limb);
-    }
-  }
-  const anchors = hangLeaves(brush, twigs, heavy);
-  return { canvas, anchors };
+/** A limb with its twigs. Twigs go under, so every joint is covered by the heavier stroke. */
+function paintBranch(brush, { limb, painted, shoots, seed }) {
+  for (const twig of shoots) paintTwig(brush, twig);
+  if (!limb.wash) paintBleed(brush, painted, seed);
+  clearBehind(brush, painted, 0.8);
+  paintLimb(brush, painted, limb, seed);
+  if (!limb.wash) paintBark(brush, painted, limb, seed);
 }
 
 // ---- Noise -----------------------------------------------------------------
@@ -150,11 +180,12 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 // ---- Limbs -----------------------------------------------------------------
 
 /** Turns planned points into closely spaced samples with a normal and two uneven half-widths. */
-function traceLimb(limb, { w, h, unit }, noise, seed) {
-  const pts = limb.points.map(([x, y, t]) => [x * w, y * h, t * unit]);
+function traceLimb(limb, { w, h, unit }, noise, seed, root = []) {
+  const pts = [...root, ...limb.points].map(([x, y, t]) => [x * w, y * h, t * unit]);
   const out = [];
-  let s = 0;
+  let joint = 0;
   for (let i = 0; i < pts.length - 1; i++) {
+    if (i === root.length) joint = out.length;
     const p0 = pts[Math.max(0, i - 1)];
     const p1 = pts[i];
     const p2 = pts[i + 1];
@@ -169,6 +200,10 @@ function traceLimb(limb, { w, h, unit }, noise, seed) {
       out.push({ x, y, width: p1[2] + (p2[2] - p1[2]) * t * t * (3 - 2 * t) });
     }
   }
+  // Distance is counted from the joint, so a root does not shift the limb's own markings.
+  let s = 0;
+  for (let i = 1; i <= joint; i++) s -= Math.hypot(out[i].x - out[i - 1].x, out[i].y - out[i - 1].y);
+  const lead = -s;
   for (let i = 0; i < out.length; i++) {
     const a = out[Math.max(0, i - 2)];
     const b = out[Math.min(out.length - 1, i + 2)];
@@ -180,15 +215,27 @@ function traceLimb(limb, { w, h, unit }, noise, seed) {
     p.s = s;
     // Each side swells on its own, with slow lumps and a fine tooth.
     const f = s / unit;
-    const side = (o) =>
-      p.width * 0.5 * (0.66 + 0.72 * noise(f * (limb.trunk ? 11 : 16) + seed, o)) +
-      p.width * 0.13 * (noise(f * 60 + seed, o + 9) - 0.5);
-    // Side limbs open out from a narrow root tucked inside the wood they grow from.
-    const root = limb.trunk ? 1 : clamp(0.3 + s / (limb.points[0][2] * unit * 1.3), 0, 1);
-    p.left = side(3.5) * root;
-    p.right = side(40.5) * root;
+    // The tooth comes and goes, so no edge reads as a row of beads.
+    const tooth = (o) => {
+      const rough = noise(f * 8 + seed, o + 20);
+      return (noise(f * 43 + seed, o + 9) - 0.5) * 0.26 * rough * rough + (noise(f * 130 + seed, o + 5) - 0.5) * 0.07 * rough;
+    };
+    const side = (o) => p.width * (0.5 * (0.66 + 0.72 * noise(f * (limb.trunk ? 11 : 16) + seed, o)) + tooth(o));
+    // Side limbs swell where they leave the wood they grow from.
+    let base = 1;
+    if (root.length) base = s < 0 ? 0.35 + 1.05 * (1 + s / lead) : 1 + 0.4 * Math.exp(-s / (unit * 0.03));
+    else if (!limb.trunk) base = clamp(0.3 + s / (limb.points[0][2] * unit * 1.3), 0, 1);
+    p.left = side(3.5) * base;
+    p.right = side(40.5) * base;
+  }
+  // Limbs run out to a point, never a blunt end.
+  for (const p of out) {
+    const point = clamp(0.4 + (s - p.s) / (unit * 0.05), 0, 1);
+    p.left *= point;
+    p.right *= point;
   }
   out.total = s;
+  out.joint = joint;
   return out;
 }
 
@@ -202,11 +249,11 @@ function hermite(a, b, c, d, t) {
 }
 
 /** Lifts whatever lies behind a limb, so its dry streaks show paper and not the limb beneath. */
-function clearBehind({ ctx, layout }, path) {
-  const inset = 0.8;
+function clearBehind({ ctx, layout }, path, inset) {
   const thick = path.filter((p) => p.left + p.right > layout.unit * 0.008);
   ctx.save();
   ctx.globalCompositeOperation = 'destination-out';
+  ctx.fillStyle = '#000';
   ctx.beginPath();
   for (const p of thick) ctx.lineTo(p.x - p.nx * p.left * inset, p.y - p.ny * p.left * inset);
   for (const p of thick.reverse()) ctx.lineTo(p.x + p.nx * p.right * inset, p.y + p.ny * p.right * inset);
@@ -225,13 +272,11 @@ function paintLimb({ ctx, noise, layout }, path, limb, seed) {
   // Own random run: the bristle count depends on screen density, the tree must not.
   const rand = seeded(Math.round(seed * 10) + 7);
   const { unit, dpr, ground } = layout;
-  const { total } = path;
   const widest = Math.max(...path.map((p) => p.left + p.right));
   const gap = 0.55 + 0.5 / dpr;
   const hair = gap * 1.5;
   const count = Math.max(4, Math.ceil(widest / gap));
   const paths = TONES.map(() => new Path2D());
-  const knots = (limb.knots ?? []).map(([at, across, size]) => ({ s: at * total, across, r: size * unit * 0.021 }));
 
   for (let b = 0; b < count; b++) {
     const v0 = (b / (count - 1)) * 2 - 1;
@@ -244,16 +289,8 @@ function paintLimb({ ctx, noise, layout }, path, limb, seed) {
     for (let i = 0; i < path.length; i++) {
       const p = path[i];
       const f = p.s / unit;
-      let v = v0;
-      for (const k of knots) {
-        // Grain parts and flows round a knot.
-        const ds = (p.s - k.s) / (k.r * 2.1);
-        if (Math.abs(ds) > 2.2) continue;
-        const half = (p.left + p.right) / 2;
-        const dv = ((v0 - k.across) * half) / k.r;
-        const push = Math.exp(-ds * ds) * Math.exp(-dv * dv * 0.5);
-        v += (Math.sign(dv || 1) * push * k.r * 0.32) / half;
-      }
+      // Bristles wander a little across the grain, so streaks are never parallel rails.
+      let v = v0 + (noise(f * 6 + seed, v0 * 2.2 + 400) - 0.5) * 0.3 * (1 - v0 * v0);
       v = clamp(v, -1, 1);
       const off = v * Math.max(0, (v < 0 ? p.left : p.right) - hair / 2) + stray * Math.min(1, p.width / (unit * 0.03));
       const x = p.x + p.nx * off;
@@ -269,8 +306,7 @@ function paintLimb({ ctx, noise, layout }, path, limb, seed) {
       let ink = 0.3 + shade * 0.5 + (streak - 0.5) * 0.95 + (grain - 0.5) * 0.62 + (patch - 0.5) * 0.7 + rim;
       // Thin limbs are one loaded stroke, mostly solid.
       ink += clamp(1 - (p.left + p.right) / (unit * 0.036), 0, 1) * 0.42;
-      if (limb.trunk) ink -= clamp((y - ground + unit * 0.05) / (unit * 0.09), 0, 1) * 1.1;
-
+      if (limb.trunk) ink -= clamp((y - ground + unit * 0.05) / (unit * 0.09), 0, 1) * 1.5;
       else ink += clamp(1 - i / 14, 0, 1) * 0.5;
       ink += load;
       // Diluted ink settles in pale and darker pools.
@@ -297,71 +333,290 @@ function paintLimb({ ctx, noise, layout }, path, limb, seed) {
     ctx.strokeStyle = `rgba(${INK}, ${limb.wash ? 0.3 + alpha * 0.7 : alpha})`;
     ctx.stroke(paths[i]);
   });
-  for (const k of knots) paintKnot({ ctx, noise }, path, k, seed);
 }
 
-function paintKnot({ ctx, noise }, path, knot, seed) {
-  const p = path.find((q) => q.s >= knot.s);
-  const off = knot.across * (knot.across < 0 ? p.left : p.right);
-  ctx.save();
-  ctx.translate(p.x + p.nx * off, p.y + p.ny * off);
-  ctx.rotate(Math.atan2(-p.nx, p.ny) + 0.25);
-  // The hollow: a small wet blot, open on the lit side.
-  ctx.fillStyle = `rgba(${INK}, 0.96)`;
-  ctx.beginPath();
-  for (let a = 0; a < 30; a++) {
-    const t = (a / 30) * Math.PI * 2;
-    const rr = knot.r * 0.34 * (0.35 + 1.1 * noise(Math.cos(t) * 1.7 + seed, Math.sin(t) * 1.7 + 5));
-    ctx.lineTo(Math.cos(t) * rr * 2.6, Math.sin(t) * rr);
-  }
-  ctx.fill();
-  ctx.restore();
+// ---- Bark --------------------------------------------------------------------
+
+/** Three soft-edged blots of wet ink, stamped wherever ink pools. */
+function makeBlots(noise) {
+  const size = 72;
+  return [0, 1, 2].map((n) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    const img = ctx.createImageData(size, size);
+    const [r, g, b] = INK.split(',').map(Number);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const dx = (x / size) * 2 - 1;
+        const dy = (y / size) * 2 - 1;
+        const d = Math.hypot(dx, dy) / (0.55 + 0.42 * noise(dx * 2.4 + n * 9 + 20, dy * 2.4 + 20));
+        const t = clamp((1 - d) / 0.55, 0, 1);
+        img.data.set([r, g, b, 255 * t * t * (3 - 2 * t) * (0.7 + 0.3 * noise(x * 0.16, y * 0.16 + n * 7))], (y * size + x) * 4);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return canvas;
+  });
 }
 
-/** Moss dots: short wet dabs along the bark, in uneven groups. */
-function paintMoss({ ctx, noise, rand, layout }, path, limb) {
+/** Wet ink creeping into the paper beyond the shaded edge, in a few uneven tide lines. */
+function paintBleed({ ctx, noise, layout }, limb, seed) {
   const { unit, ground } = layout;
-  ctx.fillStyle = `rgba(${INK}, 0.95)`;
+  const path = limb.filter((p) => p.y < ground - unit * 0.09); // not where the foot fades out
+  ctx.fillStyle = `rgba(${INK}, 0.06)`;
+  for (let ring = 0; ring < 3; ring++) {
+    ctx.beginPath();
+    for (const sign of [-1, 1]) {
+      for (let k = 0; k < path.length; k++) {
+        const p = path[sign < 0 ? k : path.length - 1 - k];
+        const f = p.s / unit;
+        const shaded = clamp(0.35 + sign * (p.nx * 0.75 + p.ny * 0.65), 0, 1);
+        const wet = clamp(noise(f * 10 + seed, 500 + sign * 9) * 3 - 1.65, 0, 1) * shaded;
+        const fringe = 0.6 + 0.8 * noise(f * 90 + seed, 520 + ring * 3 + sign);
+        const dry = clamp((ground - p.y) / (unit * 0.12), 0, 1);
+        const off = sign * ((sign < 0 ? p.left : p.right) * 0.96 + Math.min(p.width * 0.22, unit * 0.011) * wet * fringe * dry * (0.4 + ring * 0.42));
+        ctx.lineTo(p.x + p.nx * off, p.y + p.ny * off);
+      }
+    }
+    ctx.fill();
+  }
+}
+
+/** Position on a limb: k indexes the path, v runs -1..1 across it. */
+function onBark(path, k, v) {
+  const p = path[clamp(Math.round(k), 0, path.length - 1)];
+  const off = v * (v < 0 ? p.left : p.right);
+  return [p.x + p.nx * off, p.y + p.ny * off, p];
+}
+
+/** The fine work over the broad stroke: pooled ink, flying white, hairs, cracks and a broken contour. */
+function paintBark({ ctx, noise, layout, blots }, path, limb, seed) {
+  const rand = seeded(Math.round(seed * 13) + 71);
+  const { unit, ground } = layout;
+  const lowest = ground - unit * 0.03;
+  // Only wood broad enough to show bark.
+  let end = path.length;
+  while (end > 1 && path[end - 1].width < unit * 0.012) end--;
+  if (end < 20) return;
+  const pick = () => {
+    // Broad wood gets more of the work.
+    for (let n = 0; n < 6; n++) {
+      const k = Math.floor(rand() * end);
+      if (path[k].width > rand() * unit * 0.09 && path[k].y < lowest) return k;
+    }
+    return -1;
+  };
+  const load = path.slice(0, end).reduce((sum, p) => sum + (p.width / unit) * 3, 0) / unit; // area, in square units
+
+  // Pools, kept inside the outline: pale ones on the lit wood, black ones along the shade.
+  ctx.save();
+  ctx.beginPath();
+  for (let k = 0; k < end; k++) ctx.lineTo(...onBark(path, k, -0.97).slice(0, 2));
+  for (let k = end - 1; k >= 0; k--) ctx.lineTo(...onBark(path, k, 0.97).slice(0, 2));
+  ctx.clip();
+  for (let n = 0; n < load * 260; n++) {
+    const k = pick();
+    if (k < 0) continue;
+    const pale = rand() < 0.55;
+    const p = path[k];
+    const lit = p.nx * 0.75 + p.ny * 0.65 > 0 ? -1 : 1;
+    const v = pale ? lit * (0.15 + rand() * 0.7) : -lit * (rand() * 0.9 - 0.25);
+    const [x, y] = onBark(path, k, v);
+    const across = p.width * (0.18 + rand() * 0.3);
+    const along = across * (2 + rand() * 4);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(Math.atan2(-p.nx, p.ny) + (rand() - 0.5) * 0.25);
+    // The foot of the trunk thins away into the mist.
+    const foot = clamp((ground - unit * 0.04 - p.y) / (unit * 0.1), 0, 1);
+    ctx.globalAlpha = (pale ? 0.08 + rand() * 0.2 : 0.5 + rand() * 0.45) * foot;
+    ctx.drawImage(blots[n % 3], -along, -across, along * 2, across * 2);
+    ctx.restore();
+  }
+  ctx.restore();
+
+  const hairs = (count, width, spread, style, erase) => {
+    // Three weights, so no two neighbouring lines need look alike.
+    const sets = [new Path2D(), new Path2D(), new Path2D()];
+    for (let n = 0; n < count; n++) {
+      const k0 = pick();
+      if (k0 < 0) continue;
+      let v = (rand() * 2 - 1) * 0.94;
+      // Worked in patches; the rest of the bark is left as the big brush made it.
+      if (noise(k0 * 0.017 + seed, v * 1.3 + (erase ? 90 : 130)) < 0.5) continue;
+      const drift = (rand() - 0.5) * spread;
+      const run = 4 + rand() * rand() * unit * 0.055;
+      const set = sets[n % 3];
+      for (let k = 0; k <= run; k += 2) {
+        const wander = (noise((k0 + k) * 0.07, n * 0.37) - 0.5) * 0.12;
+        const [x, y] = onBark(path, k0 + k, clamp(v + drift * (k / run) + wander, -0.96, 0.96));
+        if (y > lowest) break;
+        if (k) set.lineTo(x, y);
+        else set.moveTo(x, y);
+      }
+    }
+    ctx.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
+    sets.forEach((set, n) => {
+      ctx.lineWidth = width * [0.6, 1, 1.7][n];
+      ctx.strokeStyle = `rgba(${INK}, ${style * [1, 0.85, 0.7][n]})`;
+      ctx.stroke(set);
+    });
+    ctx.globalCompositeOperation = 'source-over';
+  };
+  const fine = Math.max(0.42, unit * 0.00068);
+  hairs(load * 4200, fine, 0.12, 0.62, true); // flying white
+  hairs(load * 2600, fine, 0.2, 0.85, false); // dark hairs
+
+  // Cracks: short hooked strokes that cut a little across the grain, some paper, some ink.
+  for (const erase of [true, false]) {
+    const cracks = new Path2D();
+    for (let n = 0; n < load * 700; n++) {
+      const k = pick();
+      if (k < 0 || path[k].width < unit * 0.026) continue;
+      const v = (rand() * 2 - 1) * 0.85;
+      // In drifts, with calm wood between.
+      if (noise(k * 0.045 + seed, v * 1.5 + 60) < 0.5) continue;
+      const reach = (0.1 + rand() * 0.24) * (rand() < 0.5 ? -1 : 1);
+      const step = (0.004 + rand() * 0.011) * unit;
+      const [x0, y0] = onBark(path, k, v);
+      const [x1, y1] = onBark(path, k + step * 0.2, clamp(v + reach * 0.75, -0.97, 0.97));
+      const [x2, y2] = onBark(path, k + step, clamp(v + reach, -0.97, 0.97));
+      cracks.moveTo(x0, y0);
+      cracks.quadraticCurveTo(x1, y1, x2, y2);
+    }
+    ctx.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
+    ctx.strokeStyle = `rgba(${INK}, ${erase ? 0.55 : 0.85})`;
+    ctx.lineWidth = fine * (erase ? 1.2 : 1.5);
+    ctx.stroke(cracks);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+
+  // A contour that breaks off and comes back, so the dry side still holds its form.
+  const contour = [new Path2D(), new Path2D(), new Path2D()];
+  for (const sign of [-1, 1]) {
+    for (let k = 2; k < end; k += 1) {
+      const f = path[k].s / unit;
+      const press = noise(f * 13 + seed, 700 + sign * 11);
+      if (press < 0.47 || path[k].y > lowest) continue;
+      const set = contour[press < 0.58 ? 0 : press < 0.72 ? 1 : 2];
+      const v = sign * (0.94 + 0.07 * noise(f * 50, 720 + sign));
+      set.moveTo(...onBark(path, k - 1, v).slice(0, 2));
+      set.lineTo(...onBark(path, k + 0.6, v).slice(0, 2));
+    }
+  }
+  ctx.strokeStyle = `rgba(${INK}, 0.9)`;
+  contour.forEach((set, n) => {
+    ctx.lineWidth = fine * [1, 1.7, 2.6][n];
+    ctx.stroke(set);
+  });
+}
+
+/** Grain that runs out of the parent and into the limb, tying the two together. */
+function paintJoint({ ctx, layout }, path, seed) {
+  const rand = seeded(Math.round(seed * 7) + 19);
+  const { unit } = layout;
+  const reach = Math.min(path.length - 1, path.joint + Math.round((unit * 0.07) / 3));
+  const count = 12;
+  for (const erase of [false, true]) {
+    const sets = [new Path2D(), new Path2D()];
+    for (let n = 0; n < (erase ? count * 0.3 : count); n++) {
+      const v = (rand() * 2 - 1) * 0.9;
+      const from = Math.floor(path.joint * (0.7 + rand() * 0.28));
+      const to = path.joint + (reach - path.joint) * (0.2 + rand() * 0.8);
+      const open = rand() * 0.25;
+      const set = sets[n % 2];
+      for (let k = from; k <= to; k += 2) {
+        const [x, y] = onBark(path, k, v * (1 + open * clamp(1 - k / path.joint, 0, 1)));
+        if (k === from) set.moveTo(x, y);
+        else set.lineTo(x, y);
+      }
+    }
+    ctx.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
+    ctx.strokeStyle = `rgba(${INK}, ${erase ? 0.5 : 0.7})`;
+    sets.forEach((set, n) => {
+      ctx.lineWidth = Math.max(0.5, unit * (erase ? 0.0007 : 0.0012)) * (n ? 1.7 : 0.8);
+      ctx.stroke(set);
+    });
+  }
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+/** Chooses where moss sits along the bark, in uneven groups. */
+function planMoss(path, limb, { noise, rand, layout }) {
+  const { unit, ground } = layout;
+  const dabs = [];
   for (let i = 0; i < path.length; i += 3) {
     const p = path[i];
     if (p.y > ground - unit * 0.08 || noise(p.s / unit * 6, limb.points[0][0] * 90) < 0.66 || rand() < 0.6) continue;
     const side = rand() < 0.7 ? -1 : 1;
     const up = p.ny * side > 0 ? -side : side;
-    const off = up * (up < 0 ? p.left : p.right) * (0.82 + rand() * 0.2);
-    const r = unit * (0.0012 + rand() * 0.0021);
+    dabs.push({ p, up, sit: rand(), size: rand(), long: rand(), turn: rand() });
+  }
+  return dabs;
+}
+
+/** Moss: a few wet flicks of very different size, leaning off the bark; never a row of dots. */
+function paintMoss({ ctx, layout }, dabs) {
+  const { unit } = layout;
+  for (const { p, up, sit, size, long, turn } of dabs) {
+    if (sit < 0.5) continue;
+    const off = up * (up < 0 ? p.left : p.right) * (0.35 + sit * 0.62);
+    const r = unit * (0.0007 + size * size * 0.0026);
+    ctx.fillStyle = `rgba(${INK}, ${0.55 + long * 0.4})`;
+    ctx.save();
+    ctx.translate(p.x + p.nx * off, p.y + p.ny * off);
+    ctx.rotate(Math.atan2(-p.nx, p.ny) + (turn - 0.5) * 1.5);
     ctx.beginPath();
-    ctx.ellipse(p.x + p.nx * off, p.y + p.ny * off, r * (1.2 + rand() * 0.7), r * 0.8, rand() * 3, 0, Math.PI * 2);
+    ctx.moveTo(-r * (1.5 + long * 2), 0);
+    ctx.quadraticCurveTo(0, -r * 1.3, r * 1.2, -r * 0.2);
+    ctx.quadraticCurveTo(r * 0.7, r * 1.1, -r * (1.5 + long * 2), 0);
     ctx.fill();
+    ctx.restore();
   }
 }
 
 // ---- Side branches and twigs -------------------------------------------------
 
-function growShoots(path, limb, layout, rand, all) {
+function growShoots(path, limb, layout, index, all) {
   const { unit, narrow } = layout;
   const { total } = path;
   const from = limb.from ?? 0.18;
   const mine = [];
-  let side = rand() < 0.5 ? -1 : 1;
+  // Every shoot has its own run of chance, so the tree keeps its character as the page changes
+  // width: one twig finding no room does not reshuffle all the rest.
+  const base = (narrow ? 5 : 13) * 1000 + index * 50; // chosen by eye
+  const plan = seeded(base);
+  let side = plan() < 0.5 ? -1 : 1;
   let at = from;
   const mean = (1 - from) / limb.shoots;
   for (let i = 0; i < limb.shoots; i++) {
     // Pairs and gaps, never an even rhythm.
-    at += mean * (rand() < 0.4 ? 0.2 + rand() * 0.3 : 0.9 + rand() * 1.1);
+    at += mean * (plan() < 0.4 ? 0.2 + plan() * 0.3 : 0.9 + plan() * 1.1);
     if (at > 0.97) break;
     const p = path.find((q) => q.s >= at * total);
-    side = rand() < 0.72 ? -side : side;
+    side = plan() < 0.72 ? -side : side;
     const along = Math.atan2(-p.nx, p.ny);
-    const angle = along + side * (0.55 + rand() * 0.75);
-    const length = unit * (0.09 + rand() * rand() * 0.2) * (limb.wash ? 0.75 : 1);
+    const angle = along + side * (0.55 + plan() * 0.75);
+    const length = unit * (0.09 + plan() * plan() * 0.2) * (limb.wash ? 0.75 : 1);
     const width = clamp(p.width * 0.32, unit * 0.003, unit * (narrow ? 0.0072 : 0.0092));
-    grow({ x: p.x, y: p.y, angle, length, width, depth: 0 });
+    grow({ x: p.x, y: p.y, angle, length, width, depth: 0 }, i);
   }
   const tip = path[path.length - 1];
-  grow({ x: tip.x, y: tip.y, angle: Math.atan2(-tip.nx, tip.ny), length: unit * 0.09, width: Math.max(tip.width, unit * 0.002), depth: 1 });
+  grow({ x: tip.x, y: tip.y, angle: Math.atan2(-tip.nx, tip.ny), length: unit * 0.09, width: Math.max(tip.width, unit * 0.002), depth: 1, flare: 0 }, limb.shoots);
   return mine;
 
-  function grow({ x, y, angle, length, width, depth }) {
+  function grow(start, i) {
+    sprout(start, { wash: limb.wash ?? 1, layout, rand: seeded(base + 1 + i), all, mine });
+  }
+}
+
+/** Grows one twig and its forks from a point, wherever there is room. */
+function sprout(start, { wash, layout, rand, all, mine }) {
+  const { unit } = layout;
+  return grow(start);
+
+  function grow({ x, y, angle, length, width, depth, parent = null, flare = 0.3 }) {
     const nodes = [{ x, y }];
     const children = [];
     const joints = depth > 1 ? 2 + Math.floor(rand() * 2) : 3 + Math.floor(rand() * 3);
@@ -391,20 +646,20 @@ function growShoots(path, limb, layout, rand, all) {
       a += (angle - a) * 0.25;
     }
     if (nodes.length < 2) return;
-    const twig = { nodes, width: Math.max(width, unit * 0.0014), wash: limb.wash ?? 1, depth };
+    const twig = { nodes, width: Math.max(width, unit * 0.0014), wash, depth, parent, flare };
     mine.push(twig);
     all.push(twig);
     const last = nodes.length - 1;
     for (const child of children) {
       // No fork at the very tip, and never thicker than the wood it leaves.
-      if (child.node < last) grow({ ...child, width: width * (1 - child.node / last) * 0.8 });
+      if (child.node < last) grow({ ...child, parent: twig, width: width * (1 - child.node / last) * 0.8 });
     }
   }
 
   function allowed({ x, y }) {
-    const { clear, w, h, ground } = layout;
+    const { clear, w, h } = layout;
     const graze = unit * 0.018;
-    if (y > ground - unit * 0.16 || x < -w * 0.03 || x > w * 1.03 || y < -h * 0.04) return false;
+    if (y > h * 0.95 - unit * 0.16 || x < -w * 0.03 || x > w * 1.03 || y < -h * 0.04) return false;
     if (x > clear.x - graze && x < clear.x + clear.w + graze && y > clear.y + graze && y < clear.y + clear.h) return false;
     // Leave air between twigs of different branches.
     let near = 0;
@@ -416,14 +671,50 @@ function growShoots(path, limb, layout, rand, all) {
   }
 }
 
+/** Drops branches that run into another limb: they read as struts, not growth. */
+function pruneBridges(main) {
+  for (const l of main) {
+    const others = main.filter((o) => o !== l).flatMap((o) => o.path.filter((p, k) => k % 3 === 0));
+    const cut = new Set();
+    l.shoots = l.shoots.filter((twig) => {
+      const strut = twig.depth === 0 && twig.nodes.some((e, i) => i && others.some((p) => Math.hypot(p.x - e.x, p.y - e.y) < p.width * 0.75));
+      if (strut || cut.has(twig.parent)) cut.add(twig);
+      return !cut.has(twig);
+    });
+  }
+}
+
+/** A few hair-thin twigs where the wood would otherwise run bare. */
+function fillBareWood(main, all, layout) {
+  const { unit, narrow, w, h } = layout;
+  const rand = seeded(narrow ? 88 : 87);
+  let left = narrow ? 9 : 20;
+  for (let tries = 0; tries < 400 && left; tries++) {
+    const l = main[Math.floor(rand() * main.length)];
+    const p = l.path[Math.floor((0.12 + rand() * 0.86) * l.path.length)];
+    if (p.width > unit * 0.04 || p.x < 0 || p.x > w || p.y < 0 || p.y > h * 0.45) continue;
+    if (all.some((t) => t.nodes.some((n) => Math.hypot(n.x - p.x, n.y - p.y) < unit * 0.042))) continue;
+    const side = rand() < 0.5 ? -1 : 1;
+    sprout({
+      x: p.x, y: p.y, depth: 1,
+      angle: Math.atan2(-p.nx, p.ny) + side * (0.5 + rand() * 0.8),
+      length: unit * (0.05 + rand() * 0.09),
+      width: unit * (0.0022 + rand() * 0.0016),
+    }, { wash: 1, layout, rand, all, mine: l.shoots });
+    left--;
+  }
+}
+
 /** A tapering twig with small swellings where it turns. */
-function paintTwig({ ctx, noise, layout }, { nodes, width, wash, depth }) {
+function paintTwig({ ctx, noise, layout }, { nodes, width, wash, depth, flare }) {
   const left = [];
   const right = [];
   const n = nodes.length - 1;
   const angles = nodes.slice(1).map((b, i) => Math.atan2(b.y - nodes[i].y, b.x - nodes[i].x));
   const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
   const seed = nodes[0].x * 0.13 + nodes[0].y * 0.31;
+  // Some twigs are nearly straight, some sweep.
+  const sweep = 0.07 + 0.4 * noise(seed, 60) ** 2;
   for (let i = 0; i < n; i++) {
     const a = nodes[i];
     const b = nodes[i + 1];
@@ -433,7 +724,7 @@ function paintTwig({ ctx, noise, layout }, { nodes, width, wash, depth }) {
     const after = i < n - 1 ? wrap(angles[i + 1] - turn) / 2 : 0;
     const parts = Math.max(3, Math.ceil(len / 5));
     // Segments bow very slightly, never ruler-straight.
-    const bow = (noise(seed, i * 3.1) - 0.5) * len * 0.16;
+    const bow = (noise(seed, i * 3.1) - 0.5) * len * sweep;
     for (let k = i ? 1 : 0; k <= parts; k++) {
       const t = k / parts;
       // Mitre the outline through each joint.
@@ -441,8 +732,8 @@ function paintTwig({ ctx, noise, layout }, { nodes, width, wash, depth }) {
       const nx = -Math.sin(dir);
       const ny = Math.cos(dir);
       const along = (i + t) / n;
-      const taper = Math.pow(1 - along, 0.9) * 0.88 + 0.12;
-      const swell = 1 + 0.4 * Math.exp(-Math.pow(Math.min(t, 1 - t) * len / (width * 1.6), 2));
+      const taper = Math.pow(1 - along, 0.6 + 0.7 * noise(seed, 33)) * 0.93 + 0.07 + flare * Math.exp(-along * n * len / (width * 2.2));
+      const swell = 1 + (0.05 + 0.45 * noise(seed, i * 5 + 15)) * Math.exp(-Math.pow(Math.min(t, 1 - t) * len / (width * 1.6), 2));
       const half = (width / 2) * taper * swell * (0.72 + 0.56 * noise(seed + along * 14, 4));
       const curve = bow * 4 * t * (1 - t);
       const x = a.x + (b.x - a.x) * t + nx * curve;
@@ -463,12 +754,16 @@ function paintTwig({ ctx, noise, layout }, { nodes, width, wash, depth }) {
 
 // ---- Leaves still on the tree --------------------------------------------------
 
-/** Hangs leaves in uneven clusters and returns every point a leaf could let go from. */
-function hangLeaves({ ctx, noise, rand, layout }, twigs, heavy) {
-  const { w, h, unit } = layout;
+/**
+ * Finds where leaves hang, in uneven clusters, and every point a leaf could let go from.
+ * Leaves on the dark tree are returned for the animation to draw; pale ones are painted here.
+ */
+function hangLeaves({ ctx, noise, layout }, rand, twigs, heavy) {
+  const { w, h, unit, narrow } = layout;
   const sprites = createLeafSprites();
   ctx.imageSmoothingQuality = 'high';
   const anchors = [];
+  const hanging = [];
   for (const twig of twigs) {
     if (twig.depth === 0) continue;
     // Slow noise over the page decides which stretches kept their leaves.
@@ -484,20 +779,86 @@ function hangLeaves({ ctx, noise, rand, layout }, twigs, heavy) {
       if (kept < 0.47 || rand() > (last ? 0.9 : 0.42)) continue;
       const count = last && kept > 0.62 ? 1 + Math.floor(rand() * 3) : 1;
       for (let c = 0; c < count; c++) {
-        const size = unit * (0.012 + rand() * 0.015);
-        const spread = c * unit * 0.009;
-        ctx.save();
-        ctx.globalAlpha = twig.wash < 1 ? 0.5 : 0.82 + rand() * 0.18;
-        ctx.translate(p.x + (rand() - 0.5) * 2 * spread, p.y + size * 0.4 + (rand() - 0.3) * spread);
-        // Leaves hang: tips point down, give or take.
-        ctx.rotate(Math.PI + (rand() - 0.5) * 1.9);
-        const sprite = sprites[Math.floor(rand() * sprites.length)];
-        ctx.drawImage(sprite.canvas, -size / 2, -size / 2, size, size);
-        ctx.restore();
+        const leaf = {
+          x: p.x,
+          y: p.y,
+          size: unit * (0.011 + rand() * 0.017),
+          // Leaves hang: tips point down, give or take. Those sharing a twig end fan apart.
+          rot: Math.PI + (rand() - 0.5) * 1.5 + (c - (count - 1) / 2) * 0.8,
+          sprite: Math.floor(rand() * sprites.length),
+          alpha: 0.82 + rand() * 0.18,
+        };
+        if (twig.wash === 1) hanging.push(leaf);
+        else paintPaleLeaf(ctx, leaf, sprites[leaf.sprite]);
       }
     }
   }
-  // At most 400, thinned evenly so no part of the tree goes without.
-  const every = Math.max(1, anchors.length / 400);
-  return Array.from({ length: Math.floor(anchors.length / every) }, (_, i) => anchors[Math.floor(i * every)]);
+  return { anchors: thin(anchors, 400), hanging: thin(hanging, narrow ? 90 : 160) };
+}
+
+function paintPaleLeaf(ctx, { x, y, size, rot }, { canvas, stalk }) {
+  ctx.save();
+  ctx.globalAlpha = 0.42;
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.drawImage(canvas, -size * stalk.x, -size * stalk.y, size, size);
+  ctx.restore();
+}
+
+/** At most max items, dropped evenly so no part of the tree goes without. */
+function thin(list, max) {
+  const every = Math.max(1, list.length / max);
+  return Array.from({ length: Math.floor(list.length / every) }, (_, i) => list[Math.floor(i * every)]);
+}
+
+// ---- Far land and mist -----------------------------------------------------------
+
+/** Two far ridges, each dissolving downward into bare paper, and torn mist about the foot of the tree. */
+function paintMist({ ctx, noise, layout }) {
+  const { w, h, unit, clear, mistTop } = layout;
+  // Small and soft by nature: worked out coarsely, then spread over the page.
+  const step = 4;
+  const canvas = document.createElement('canvas');
+  const cols = (canvas.width = Math.ceil(w / step));
+  const rows = (canvas.height = Math.ceil(h / step));
+  const small = canvas.getContext('2d');
+  const img = small.createImageData(cols, rows);
+  const grit = seeded(5);
+  // Ink this thin turns cold against the paper, so the wash is mixed a little warmer.
+  const [r, g, b] = [62, 48, 36];
+  const top = clear.y + clear.h;
+  const depth = mistTop - top;
+  const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+  for (let i = 0; i < cols; i++) {
+    const f = (i * step) / unit;
+    const ridge = (o, scale) => noise(f * scale + o, o) * 0.68 + noise(f * scale * 2.7 + o, o + 3) * 0.23 + noise(f * scale * 8 + o, o + 6) * 0.09;
+    const far = top + depth * (1.12 - 0.85 * ridge(11, 1.5));
+    const near = top + depth * (1.42 - 0.75 * ridge(31, 2.3));
+    // Whole stretches of land are simply lost in the mist.
+    const farInk = smooth(noise(f * 1.7 + 3, 41) * 3 - 1.15);
+    const nearInk = smooth(noise(f * 1.9 + 8, 51) * 3 - 1.55);
+    for (let j = Math.floor(top / step); j < rows; j++) {
+      const y = j * step;
+      const u = y / unit;
+      const torn = noise(f * 3 + u * 2, u * 11 + 70) * 0.65 + noise(f * 9, u * 24 + 80) * 0.35;
+      const land = (line, soft, fall) => smooth((y - line) / (unit * soft)) * Math.exp(-Math.max(0, y - line) / (unit * fall));
+      let ink = land(far, 0.018, 0.05) * farInk * 0.062 + land(near, 0.014, 0.06) * nearInk * 0.072;
+      ink *= 0.35 + torn * 1.2;
+      const band = (y - (mistTop + unit * 0.05)) / (unit * 0.1);
+      ink += Math.exp(-band * band) * smooth(torn * 2.6 - 1) * 0.04;
+      ink *= smooth((y - top) / (unit * 0.03));
+      const k = (j * cols + i) * 4;
+      img.data[k] = r;
+      img.data[k + 1] = g;
+      img.data[k + 2] = b;
+      // Rounding up or down at random keeps such thin ink from settling into steps.
+      img.data[k + 3] = ink * 1.2 * 255 + grit();
+    }
+  }
+  small.putImageData(img, 0, 0);
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-over';
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(canvas, 0, 0, cols * step, rows * step);
+  ctx.restore();
 }

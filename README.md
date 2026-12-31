@@ -1,6 +1,6 @@
 # AEVUM
 
-A personal trading journal. So far this is only the entrance screen: an ink tree, falling crimson leaves, white grass, the name and an ENTER button. The button is not connected to anything yet.
+A personal trading journal. So far this is only the entrance screen: an ink tree, falling crimson leaves, the name and an ENTER button. The button is not connected to anything yet.
 
 ## Run it
 
@@ -14,14 +14,13 @@ Then open http://localhost:8000. It has to be served; opening `index.html` strai
 
 | File | What it does |
 | --- | --- |
-| `index.html` | The page: name, button and two canvases |
+| `index.html` | The page: name, button and three canvases |
 | `styles.css` | Paper, type, button and arrival |
-| `js/main.js` | Measures the screen, has the art painted, starts and stops the motion |
+| `js/main.js` | Measures the screen, has the art painted, starts and stops the motion, drifts the layers with the mouse |
 | `js/layout.js` | Where everything sits; the art and the page share these numbers |
 | `js/art/tree.js` | Paints the tree |
 | `js/art/leaf.js` | Draws the leaves |
-| `js/art/grass.js` | Shapes and draws the grass |
-| `js/motion.js` | Falling leaves and wind in the grass |
+| `js/motion.js` | The wind and the leaves it carries |
 | `fonts/` | Kaisei Tokumin, with its licence (SIL Open Font License) |
 | `vercel.json` | Tells Vercel to serve the files as they are |
 

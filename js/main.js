@@ -4,36 +4,60 @@
 import { computeLayout } from './layout.js';
 import { paintTree } from './art/tree.js';
 import { createLeafSprites } from './art/leaf.js';
-import { createGrass } from './art/grass.js';
 import { createMotion } from './motion.js';
 
 // Phone browser bars change the height by less than this as they come and go.
 const BAR_HEIGHT = 130;
 const RESIZE_PAUSE = 180;
 
+// With a mouse, the sheets lean away from the pointer: the nearer, the further and sooner.
+// Reach in CSS px, lag in seconds.
+const DRIFT = [
+  { id: 'far', reach: 1.5, lag: 0.9 },
+  { id: 'back', reach: 3, lag: 0.7 },
+  { id: 'front', reach: 7, lag: 0.5 },
+];
+const SLACK = 8; // how far each sheet reaches past both sides; more than any reach
+
 const scene = document.querySelector('.scene');
+const far = document.getElementById('far');
 const back = document.getElementById('back');
 const front = document.getElementById('front');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const touch = matchMedia('(pointer: coarse)');
+const mouse = matchMedia('(hover: hover) and (pointer: fine)');
 
 let sprites = null;
-let art = null; // { layout, tree, grass }
+let art = null; // { layout, tree }
 let motion = null;
 let resizeTimer = 0;
 
+const slack = () => (mouse.matches ? SLACK : 0);
+
+// The layout of the sheets, which are wider than the screen by the slack on each side.
 function measure() {
-  return computeLayout(scene.clientWidth, scene.clientHeight);
+  const { clientWidth, clientHeight } = scene;
+  if (!clientWidth || !clientHeight) return { w: 0, h: 0 };
+  return computeLayout(clientWidth + slack() * 2, clientHeight);
 }
 
 // Hands the clear area to the stylesheet, as percentages of the screen.
 function placeText({ w, h, clear }) {
   const middle = w / 2;
   const halfWidth = Math.min(middle - clear.x, clear.x + clear.w - middle);
+  const screen = w - slack() * 2;
   const { style } = document.documentElement;
+  style.setProperty('--slack', `${slack()}px`);
   style.setProperty('--clear-y', (clear.y / h) * 100);
   style.setProperty('--clear-h', (clear.h / h) * 100);
-  style.setProperty('--clear-w', (halfWidth * 2 / w) * 100);
+  style.setProperty('--clear-w', (halfWidth * 2 / screen) * 100);
+}
+
+// The distance never moves on its own, so it is laid down once.
+function layDistance({ distant }) {
+  far.width = distant?.width ?? 0;
+  far.height = distant?.height ?? 0;
+  if (distant) far.getContext('2d').drawImage(distant, 0, 0);
 }
 
 function stopMotion() {
@@ -53,7 +77,8 @@ function paint() {
   if (!layout.w || !layout.h) return;
   placeText(layout);
   sprites ??= createLeafSprites();
-  art = { layout, tree: paintTree(layout), grass: createGrass(layout) };
+  art = { layout, tree: paintTree(layout) };
+  layDistance(art.tree);
   setMoving();
   scene.classList.add('is-painted');
 }
@@ -88,6 +113,7 @@ addEventListener('resize', () => {
 });
 
 reducedMotion.addEventListener('change', () => {
+  aimDrift(0);
   if (art) safely(setMoving);
 });
 
@@ -95,6 +121,61 @@ document.addEventListener('visibilitychange', () => {
   if (!motion) return;
   safely(() => (document.hidden ? motion.stop() : motion.start()));
 });
+
+// ---------- Drift ----------
+
+const sheets = DRIFT.map((d) => ({ ...d, el: document.getElementById(d.id), x: 0, goal: 0 }));
+let driftFrame = 0;
+let driftTime = 0;
+
+// lean runs from -1 (pointer at the left edge) to 1 (right edge).
+function aimDrift(lean) {
+  if (!mouse.matches || reducedMotion.matches) lean = 0;
+  const dpr = globalThis.devicePixelRatio || 1;
+  for (const sheet of sheets) {
+    // Come to rest on a whole device pixel, where the ink lines are sharpest.
+    sheet.goal = Math.round(-lean * sheet.reach * dpr) / dpr;
+    if (reducedMotion.matches) settle(sheet);
+  }
+  if (!driftFrame && sheets.some((s) => s.x !== s.goal)) {
+    driftTime = performance.now();
+    driftFrame = requestAnimationFrame(stepDrift);
+  }
+}
+
+function settle(sheet) {
+  sheet.x = sheet.goal;
+  sheet.el.style.transform = sheet.x ? `translate3d(${sheet.x}px, 0, 0)` : '';
+}
+
+function stepDrift(now) {
+  const dt = Math.min(0.05, Math.max(0, now - driftTime) / 1000);
+  driftTime = now;
+  driftFrame = 0;
+  for (const sheet of sheets) {
+    if (sheet.x === sheet.goal) continue;
+    sheet.x += (sheet.goal - sheet.x) * (1 - Math.exp(-dt / sheet.lag));
+    if (Math.abs(sheet.goal - sheet.x) < 0.03) settle(sheet);
+    else sheet.el.style.transform = `translate3d(${sheet.x.toFixed(3)}px, 0, 0)`;
+  }
+  // No frame is asked for once every sheet has settled.
+  if (sheets.some((s) => s.x !== s.goal)) driftFrame = requestAnimationFrame(stepDrift);
+}
+
+addEventListener('pointermove', (event) => {
+  if (event.pointerType === 'touch') return;
+  aimDrift(Math.max(-1, Math.min(1, (event.clientX / innerWidth) * 2 - 1)));
+}, { passive: true });
+document.documentElement.addEventListener('pointerleave', () => aimDrift(0));
+
+// A mouse plugged in or taken away changes how wide the sheets are.
+mouse.addEventListener('change', () => {
+  aimDrift(0);
+  safely(paint);
+});
+
+// iPhones show the pressed state only when something listens for touches.
+document.querySelector('.enter').addEventListener('touchstart', () => {}, { passive: true });
 
 // Let the name appear first; painting the tree takes a moment.
 requestAnimationFrame(() => setTimeout(() => safely(paint)));
