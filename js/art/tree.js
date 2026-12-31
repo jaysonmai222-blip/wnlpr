@@ -128,6 +128,91 @@ export function paintTree(layout) {
   return { canvas, distant, anchors, hanging };
 }
 
+// ---- For the descent: ink that is never on the landing page itself -----------------
+
+// The trunk goes on down past its planned foot. x follows the trunk; y and width as above.
+const FOOT = [[0.03, 1.72, 0.33], [0.006, 1.5, 0.27], [0.018, 1.3, 0.215]];
+
+/**
+ * The trunk below the screen. Its first strip is the very ink the landing sheet is cut
+ * off in, so the two join without a seam; further down it runs dry and is lost.
+ */
+export function paintFoot(layout) {
+  const { w, h, dpr, narrow, unit } = layout;
+  const plan = narrow ? NARROW : WIDE;
+  const i = plan.length - 1;
+  const limb = plan[i];
+  const noise = makeNoise(seeded(59));
+  const blots = makeBlots(noise);
+  const [footX, , footWidth] = limb.points[0];
+  const left = Math.max(0, Math.floor(footX * w - unit * 0.24));
+  const depth = Math.round(h * 0.62);
+
+  const draw = (page, root, veil) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round((w - left) * dpr);
+    canvas.height = Math.round(depth * dpr);
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, -left * dpr, -Math.round(h * dpr));
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const painted = traceLimb(limb, page, noise, i * 31.7, root);
+    paintBranch({ ctx, noise, layout: page, blots }, { limb, painted, shoots: [], seed: i * 17.3 });
+    ctx.globalCompositeOperation = 'destination-out';
+    for (const [from, to] of veil) {
+      const fade = ctx.createLinearGradient(0, h * from, 0, h * to);
+      for (let k = 0; k <= 8; k++) {
+        const t = k / 8;
+        fade.addColorStop(t, `rgba(0, 0, 0, ${t * t * (3 - 2 * t)})`);
+      }
+      ctx.fillStyle = fade;
+      ctx.fillRect(left, h - 1, w - left, depth + 1);
+    }
+    return canvas;
+  };
+
+  // The planned trunk stops short, so a longer one is laid under its last stretch first.
+  const canvas = draw(layout, [], [[1.05, 1.09]]);
+  const root = FOOT.map(([x, y, width]) => [footX + x, y, (width / 0.19) * footWidth]);
+  const longer = draw({ ...layout, ground: h * 1.62 }, root, [[1.05, 1.012], [1.14, 1.6]]);
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.drawImage(longer, 0, 0);
+  longer.width = 0;
+  return { canvas, x: left, h: depth };
+}
+
+/**
+ * Free limbs with their twigs and leaves on a sheet of their own. Points are fractions of
+ * the sheet. wash < 1 paints everything paler, as wood further back.
+ */
+export function paintSpray({ w, h, unit, dpr }, limbs, { seed, wash = 1, sprites }) {
+  const nowhere = { x: -1e5, y: -1e5, w: 0, h: 0 };
+  const layout = { w, h, unit, dpr, narrow: false, ground: 1e6, clear: nowhere };
+  const canvas = sheet(layout);
+  const noise = makeNoise(seeded(59 + seed));
+  const brush = { ctx: canvas.getContext('2d'), noise, layout, blots: makeBlots(noise) };
+  const twigs = [];
+  const grown = limbs.map((limb, i) => {
+    const path = traceLimb(limb, layout, noise, seed + i * 31.7);
+    return { limb, path, painted: path, seed: seed + i * 17.3, shoots: growShoots(path, limb, layout, seed + i, twigs) };
+  });
+  for (const l of grown) paintBranch(brush, l);
+  const { ctx } = brush;
+  if (wash < 1) {
+    // Thinned all at once, so strokes do not darken where they cross.
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.fillStyle = `rgba(0, 0, 0, ${wash})`;
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  const heavy = grown.flatMap((l) => l.path.filter((p, k) => k % 3 === 0 && p.width > unit * 0.014));
+  const { hanging } = hangLeaves(brush, seeded(seed + 3), twigs, heavy, sprites);
+  for (const leaf of hanging) paintPaleLeaf(ctx, leaf, sprites[leaf.sprite], leaf.alpha * Math.min(1, wash * 1.4));
+  return canvas;
+}
+
 function sheet({ w, h, dpr }) {
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(w * dpr);
@@ -223,7 +308,7 @@ function traceLimb(limb, { w, h, unit }, noise, seed, root = []) {
     const side = (o) => p.width * (0.5 * (0.66 + 0.72 * noise(f * (limb.trunk ? 11 : 16) + seed, o)) + tooth(o));
     // Side limbs swell where they leave the wood they grow from.
     let base = 1;
-    if (root.length) base = s < 0 ? 0.35 + 1.05 * (1 + s / lead) : 1 + 0.4 * Math.exp(-s / (unit * 0.03));
+    if (root.length && !limb.trunk) base = s < 0 ? 0.35 + 1.05 * (1 + s / lead) : 1 + 0.4 * Math.exp(-s / (unit * 0.03));
     else if (!limb.trunk) base = clamp(0.3 + s / (limb.points[0][2] * unit * 1.3), 0, 1);
     p.left = side(3.5) * base;
     p.right = side(40.5) * base;
@@ -758,9 +843,8 @@ function paintTwig({ ctx, noise, layout }, { nodes, width, wash, depth, flare })
  * Finds where leaves hang, in uneven clusters, and every point a leaf could let go from.
  * Leaves on the dark tree are returned for the animation to draw; pale ones are painted here.
  */
-function hangLeaves({ ctx, noise, layout }, rand, twigs, heavy) {
+function hangLeaves({ ctx, noise, layout }, rand, twigs, heavy, sprites = createLeafSprites()) {
   const { w, h, unit, narrow } = layout;
-  const sprites = createLeafSprites();
   ctx.imageSmoothingQuality = 'high';
   const anchors = [];
   const hanging = [];
@@ -796,9 +880,9 @@ function hangLeaves({ ctx, noise, layout }, rand, twigs, heavy) {
   return { anchors: thin(anchors, 400), hanging: thin(hanging, narrow ? 90 : 160) };
 }
 
-function paintPaleLeaf(ctx, { x, y, size, rot }, { canvas, stalk }) {
+function paintPaleLeaf(ctx, { x, y, size, rot }, { canvas, stalk }, alpha = 0.42) {
   ctx.save();
-  ctx.globalAlpha = 0.42;
+  ctx.globalAlpha = alpha;
   ctx.translate(x, y);
   ctx.rotate(rot);
   ctx.drawImage(canvas, -size * stalk.x, -size * stalk.y, size, size);

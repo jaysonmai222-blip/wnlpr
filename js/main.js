@@ -5,6 +5,7 @@ import { computeLayout } from './layout.js';
 import { paintTree } from './art/tree.js';
 import { createLeafSprites } from './art/leaf.js';
 import { createMotion } from './motion.js';
+import { createScreens } from './screens.js';
 
 // Phone browser bars change the height by less than this as they come and go.
 const BAR_HEIGHT = 130;
@@ -31,6 +32,7 @@ let sprites = null;
 let art = null; // { layout, tree }
 let motion = null;
 let resizeTimer = 0;
+let leaving = false; // ENTER was pressed: nothing is repainted or moved by the pointer again
 
 const slack = () => (mouse.matches ? SLACK : 0);
 
@@ -81,6 +83,7 @@ function paint() {
   layDistance(art.tree);
   setMoving();
   scene.classList.add('is-painted');
+  screens.repainted();
 }
 
 // Artwork is decoration: if it breaks, note it and leave the page on bare paper.
@@ -106,6 +109,7 @@ function needsRepaint() {
 }
 
 addEventListener('resize', () => {
+  if (leaving) return;
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
     if (needsRepaint()) safely(paint);
@@ -113,6 +117,7 @@ addEventListener('resize', () => {
 });
 
 reducedMotion.addEventListener('change', () => {
+  if (leaving) return;
   aimDrift(0);
   if (art) safely(setMoving);
 });
@@ -130,6 +135,7 @@ let driftTime = 0;
 
 // lean runs from -1 (pointer at the left edge) to 1 (right edge).
 function aimDrift(lean) {
+  if (leaving) return;
   if (!mouse.matches || reducedMotion.matches) lean = 0;
   const dpr = globalThis.devicePixelRatio || 1;
   for (const sheet of sheets) {
@@ -170,6 +176,7 @@ document.documentElement.addEventListener('pointerleave', () => aimDrift(0));
 
 // A mouse plugged in or taken away changes how wide the sheets are.
 mouse.addEventListener('change', () => {
+  if (leaving) return;
   aimDrift(0);
   safely(paint);
 });
@@ -177,5 +184,41 @@ mouse.addEventListener('change', () => {
 // iPhones show the pressed state only when something listens for touches.
 document.querySelector('.enter').addEventListener('touchstart', () => {}, { passive: true });
 
+// ---------- Leaving ----------
+
+// Brings the sheets quickly to rest, and from here on ignores the window and the pointer.
+async function hold() {
+  for (const sheet of sheets) sheet.lag = 0.04;
+  aimDrift(0);
+  leaving = true;
+  clearTimeout(resizeTimer);
+  if (driftFrame) await new Promise((resolve) => setTimeout(resolve, 240));
+  cancelAnimationFrame(driftFrame);
+  driftFrame = 0;
+  sheets.forEach(settle);
+}
+
+// The entrance is over: stop the leaves and give the canvases' memory back.
+function close() {
+  leaving = true;
+  art = null;
+  sprites = null;
+  try {
+    stopMotion();
+  } finally {
+    for (const canvas of [far, back, front]) canvas.width = canvas.height = 0;
+  }
+}
+
 // Let the name appear first; painting the tree takes a moment.
-requestAnimationFrame(() => setTimeout(() => safely(paint)));
+const painted = new Promise((resolve) => {
+  requestAnimationFrame(() => setTimeout(() => {
+    safely(paint);
+    resolve();
+  }));
+});
+
+const screens = createScreens({
+  scene,
+  landing: { painted, art: () => art && { layout: art.layout, sprites }, hold, close },
+});

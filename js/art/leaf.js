@@ -47,6 +47,17 @@ export function createLeafSprites() {
   });
 }
 
+/** One leaf at a larger size, for those that pass close to the eye. */
+export function createLargeLeaf(index, size) {
+  const i = index % VARIANTS.length;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(size / SIZE, size / SIZE);
+  paintLeaf(ctx, VARIANTS[i], seeded(411 + i * 97));
+  return canvas;
+}
+
 function paintLeaf(ctx, { lobes, squash, skew = 0, full = 1, tone }, rand) {
   ctx.translate(SIZE / 2, SIZE / 2);
   ctx.transform(squash, 0, 0, 1, 0, 0);

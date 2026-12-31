@@ -1,0 +1,30 @@
+/* The descent from the landing page to the dashboard. js/descent.js sets the transforms;
+   everything here applies only while it runs. */
+
+.descent {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.descent[hidden] { display: none; }
+
+.descent > canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform, opacity;
+}
+
+/* The arrival fades must not lag behind the camera. */
+.scene.is-descending,
+.scene.is-descending > * { transition: none; }
+
+.scene.is-descending { will-change: opacity; }
+
+.scene.is-descending > .art,
+.scene.is-descending > .entrance {
+  transform-origin: 0 0;
+  will-change: transform, opacity;
+}
