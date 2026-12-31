@@ -37,6 +37,10 @@ createSection({ body, go, detail }) -> { update?(detail), destroy() }
 
 Class names start with the section: `journal-…`, `calendar-…`, `expenses-…`. Shared pieces come from `js/ui.js` and `css/ui.css`.
 
+## A day in the Journal (`js/sections/journal/`)
+
+One open sheet to write on through the day, with images pasted among the lines (`page.js`). Under it the result: the P&L by hand, or trades that add up to it. Everything else is folded away under "More", and opens by itself where something is filled in. Nothing else is asked. An image taken off the page can be put back for a moment, and is deleted from the store only after the day is left.
+
 ## Data (`js/data/`)
 
 The Journal is the only source of trading results. Everything is stored in IndexedDB in the visitor's own browser. All of it goes through `js/data/store.js`; no section touches IndexedDB. All calls are async and validate what they are given, rejecting with `DataError` (`.code`, `.field`, a readable `.message`).
@@ -58,9 +62,10 @@ exportAll() -> Blob, importAll(file)      // a backup of everything, images incl
 
 Records (`null` means not recorded, never zero):
 
-- journal: `id, date 'YYYY-MM-DD', pnlCents (entered by hand) | null, sessions [], instruments [], notes, tags [], premarket { bias, bullish, bearish, draw, delivery, levels }, actual { happened, playedOut, targets, differences }, hypothetical, missed, violations, createdAt, updatedAt`
+- journal: `id, date 'YYYY-MM-DD', pnlCents (entered by hand) | null, page | null, sessions [], instruments [], notes, tags [], premarket { bias, bullish, bearish, draw, delivery, levels }, actual { happened, playedOut, targets, differences }, hypothetical, missed, violations, createdAt, updatedAt`
+  - `page` is what the day shows and is written on: null until first written on, then a list of `{ text }` and `{ image: id }` in order, never HTML. `notes`, `premarket` and `actual` belong to the form that was there before. Nothing writes them any more and they are never deleted; `js/sections/journal/earlier.js` lays them out as a page while `page` is null.
 - trade: `id, journalId, order, instrument, direction ('long'|'short'|''), entry, stop, target, exit, size (decimal strings as typed), pnlCents | null, r (decimal string), session, setup, trigger, confluences, management, quality, mistakes, notes, tags [], hypothetical, createdAt, updatedAt`
-- image: `id, journalId, tradeId | null, kind ('premarket'|'scenario'|'entry'|'management'|'exit'|'post-trade'), caption, order, blob, type, width, height`
+- image: `id, journalId, tradeId | null, kind ('premarket'|'scenario'|'entry'|'management'|'exit'|'post-trade', or 'page' for one pasted on the day's page), caption, order, blob, type, width, height`
 - transaction: `id, type ('expense'|'income'), description, amountCents > 0, date, category, notes, createdAt, updatedAt`
 
 Rules, in `js/data/results.js` as pure functions, the only place they are worked out:

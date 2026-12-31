@@ -181,34 +181,31 @@
 .journal-section { min-width: 0; margin-top: clamp(28px, 3.4vw, 52px); padding-top: clamp(18px, 1.9vw, 28px); border-top: 1px solid var(--line); }
 .journal-heading { margin-bottom: clamp(16px, 1.6vw, 24px); font-size: 1.0625rem; line-height: 1.4; }
 
-.journal-overview-facts, .journal-overview-words { display: grid; align-content: start; gap: 1.35rem; min-width: 0; }
-.journal-overview-words { margin-top: 1.35rem; }
+.journal-overview-facts { display: grid; align-content: start; gap: 1.35rem; min-width: 0; }
+.journal-overview-trades { display: grid; align-content: start; gap: 1rem; min-width: 0; margin-top: 1.75rem; }
 .journal-sum { display: flex; align-items: center; min-height: 44px; font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+@media (min-width: 860px) { .journal-overview-facts { max-width: 20rem; } }
 
-.journal-premarket, .journal-actual { display: grid; align-content: start; gap: 1.35rem; }
-.journal-compare .journal-heading { margin-bottom: 0; }
-
+:is(.journal-more, .trade-details) > summary {
+  width: fit-content;
+  min-height: 44px;
+  color: var(--ink-soft);
+  font: 400 .9375rem / 44px var(--serif);
+  letter-spacing: .04em;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+:is(.journal-more, .trade-details) > summary:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+@media (hover: hover) { :is(.journal-more, .trade-details) > summary:hover { color: var(--ink); } }
+.journal-more { margin-top: 1.75rem; border-top: 1px solid var(--line-soft); padding-top: .5rem; }
+.journal-more-fields { display: grid; gap: 1.35rem clamp(18px, 2vw, 32px); margin: .75rem 0 1.75rem; }
 @media (min-width: 860px) {
-  .journal-overview { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 0 clamp(28px, 4vw, 64px); }
-  .journal-overview > .journal-heading { grid-column: 1 / -1; }
-  .journal-overview-facts { grid-template-columns: minmax(0, 1fr); }
-  .journal-overview-words { grid-template-rows: 1fr auto; margin-top: 0; }
-  .journal-overview-words textarea { flex: 1; min-height: 11rem; }
-
-  /* Side by side, line for line: what was expected and what came. */
-  .journal-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(7, auto); column-gap: clamp(28px, 4vw, 64px); }
-  .journal-premarket, .journal-actual { grid-row: 1 / -1; }
-  @supports (grid-template-rows: subgrid) {
-    .journal-premarket, .journal-actual { grid-template-rows: subgrid; align-content: stretch; }
-    .journal-actual > :is(:nth-child(3), :nth-child(5)) { grid-row: span 2; }
-    .journal-compare textarea { flex: 1; }
-  }
+  .journal-more-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .journal-apart-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 /* Set apart from everything that is counted. */
 .journal-apart { padding: clamp(18px, 2.2vw, 32px); border: 1px dashed rgb(22 19 15 / .38); }
-.journal-apart .journal-heading { margin-bottom: .35rem; }
 .journal-apart-text { margin: 0 0 1.35rem; color: var(--ink-soft); font-size: .9375rem; }
 .journal-apart-fields { display: grid; gap: 1.35rem clamp(18px, 2vw, 32px); }
 

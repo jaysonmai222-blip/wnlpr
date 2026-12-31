@@ -93,7 +93,7 @@ async function walk(browser, size) {
   await page.waitForFunction(() => location.hash === '#journal/2026-12-10');
   const pnl = page.getByLabel('Realized P&L').first();
   await pnl.fill('350');
-  await page.getByLabel('Daily notes').fill('Waited for the sweep.');
+  await page.getByRole('textbox', { name: 'Journal page' }).fill('Waited for the sweep.');
   await page.locator('.journal-day input[type=file]').first().setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: PIXEL });
   // Left at once by the menu: what was just typed must not be lost.
   await page.locator('.shell-link[data-section="calendar"]').click();
@@ -113,9 +113,11 @@ async function walk(browser, size) {
   const kept = await page.evaluate(async () => {
     const { journals, images } = await import('/js/data/store.js');
     const day = await journals.byDate('2026-12-10');
-    return [day.notes, day.pnlCents, (await images.list({ journalId: day.id })).length];
+    return [day.page, day.pnlCents, (await images.list({ journalId: day.id })).length];
   });
-  assert.deepEqual(kept, ['Waited for the sweep.', 35000, 1]);
+  assert.deepEqual(kept.slice(1), [35000, 1]);
+  assert.equal(kept[0][0].text, 'Waited for the sweep.');
+  assert.equal(kept[0].filter(({ image }) => image).length, 1);
 
   // The books know nothing of it.
   await page.locator('.shell-link[data-section="expenses"]').click();

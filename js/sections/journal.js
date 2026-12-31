@@ -2,10 +2,11 @@
 // The wall stays built behind an open day, so Back finds it as it was left.
 
 import { isDate } from '../data/dates.js';
-import { journals } from '../data/store.js';
+import { images, journals } from '../data/store.js';
 import { addressOf } from '../router.js';
 import { errorState, useStyles } from '../ui.js';
 import { createDay, createOffer } from './journal/day.js';
+import { pageOf } from './journal/earlier.js';
 import { createLibrary } from './journal/library.js';
 
 export function createSection({ body, go, detail }) {
@@ -49,9 +50,10 @@ export function createSection({ body, go, detail }) {
     const back = () => go('journal');
     try {
       const journal = await journals.byDate(date);
+      const blocks = journal && pageOf(journal, journal.page ? [] : await images.list({ journalId: journal.id, tradeId: null }));
       if (mine !== turn) return;
       view = journal
-        ? createDay({ journal, back, onMove: follow, onRemoved: () => follow(), onLost: () => showDay(date, false) })
+        ? createDay({ journal, blocks, back, onMove: follow, onRemoved: () => follow(), onLost: () => showDay(date, false) })
         : createOffer({ date, back, onCreated: () => showDay(date, true) });
     } catch (error) {
       if (mine !== turn) return;

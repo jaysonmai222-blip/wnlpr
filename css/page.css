@@ -1,0 +1,48 @@
+/* The day's page: js/sections/journal/page.js. */
+
+.page { margin-top: clamp(22px, 2.6vw, 38px); }
+.page-sheet {
+  min-height: max(20rem, calc(56 * var(--vh)));
+  padding: clamp(18px, 3.4vw, 52px) clamp(16px, 3.8vw, 60px) clamp(48px, 6vw, 88px);
+  border: 1px solid var(--line);
+  background: rgb(255 253 246 / .5);
+  color: var(--ink);
+  font: 400 1.0625rem / 1.75 var(--serif);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  outline: none;
+  transition: border-color .4s ease-out, background-color .4s ease-out;
+}
+.page-sheet:focus { border-color: rgb(22 19 15 / .55); background: rgb(255 253 246 / .7); }
+.page-sheet.is-over { border-color: var(--ink); border-style: dashed; }
+.page-sheet > p { max-width: 50em; margin: 0; }
+.page-sheet.is-empty::before { content: attr(data-hint); float: left; height: 0; color: var(--flat); pointer-events: none; }
+
+.page-figure { position: relative; width: fit-content; max-width: 100%; margin: .6rem 0; white-space: normal; user-select: none; -webkit-user-select: none; }
+.page-open { display: block; padding: 0; border: 1px solid var(--line); background: none; cursor: zoom-in; }
+.page-open img { display: block; max-width: 100%; max-height: calc(78 * var(--vh)); }
+.page-open:focus-visible, .page-remove:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.page-remove {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  min-height: 36px;
+  padding: 0 .9rem;
+  border: 1px solid var(--line);
+  background: var(--sheet);
+  color: var(--ink);
+  font: 400 .8125rem / 1 var(--serif);
+  letter-spacing: .04em;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .page-remove { opacity: 0; transition: opacity .3s ease-out; }
+  .page-figure:hover .page-remove, .page-remove:focus-visible { opacity: 1; }
+  .page-remove:hover { border-color: var(--ink); }
+}
+.page-figure:is(.is-adding, .is-removed), .page-missing { display: flex; align-items: center; gap: .75rem; min-height: 56px; color: var(--flat); font-size: .9375rem; }
+.page-figure:is(.is-adding, .is-removed) { padding: 0 1rem; border: 1px dashed var(--line); }
+
+.page-foot { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-top: 1rem; }
+.page-large { display: block; max-width: 100%; margin: 0 auto; }
+@media (hover: none) { .page-foot .ui-hint { display: none; } }
