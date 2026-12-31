@@ -4,7 +4,7 @@ What to know before changing AEVUM. How to run and test it is in the [README](..
 
 ## Architecture
 
-A static site: one HTML page, plain CSS and JavaScript modules. No build step, framework or server code of its own; accounts are kept by Supabase. Three.js draws the card objects; it is kept in the repository as one minified file, about 150 kB on the wire, and fetched only after the dashboard is quiet. Vercel serves the files as they are; `.vercelignore` keeps `tests/` and `docs/` off the site.
+A static site: one HTML page, plain CSS and JavaScript modules. No build step, framework or server code of its own; accounts are kept by Supabase. Vercel serves the files as they are; `.vercelignore` keeps `tests/` and `docs/` off the site.
 
 The entrance is `<main class="scene">`: three canvases (`#far`, `#back`, `#front`) with the name and button as ordinary HTML between them. The dashboard is `<section id="dashboard">`, which lies behind the scene and starts hidden.
 
@@ -16,10 +16,10 @@ The entrance is `<main class="scene">`: three canvases (`#far`, `#back`, `#front
 2. `descending`: set by ENTER. The dashboard is unhidden as bare paper, the camera runs for 3.6 s, and the dashboard is revealed from 70% of the way.
 3. `dashboard`: the scene is hidden, the leaves stop, the canvases are emptied and focus moves to the dashboard.
 
-4. `leaving`: a card was pressed. `js/voyage.js` plays its object and `js/shell.js` prepares the page underneath.
+4. `leaving`: a card was pressed. `js/shell.js` prepares the page and `js/zoom.js` moves the camera into the card, 850 ms, with the page's writing already on it. Back turns it round.
 5. `section`: a page is shown. Its address is in the hash, so it can be reloaded, linked and left with Back. Opening such an address skips the entrance.
 
-- With reduced motion, or without WebGL, a card gives a 350 ms fade.
+- With reduced motion a card gives a 350 ms fade. There were 3D objects here once; jay had them removed.
 - With reduced motion there is a still picture and a 350 ms fade instead of the descent.
 - If the descent fails or stalls, the scene fades out and the dashboard appears anyway.
 - If the dashboard cannot be built, the visitor stays at the entrance.
@@ -35,12 +35,11 @@ The entrance is `<main class="scene">`: three canvases (`#far`, `#back`, `#front
 | `js/screens.js` | Moves between the screens | `main.js` |
 | `js/descent.js` | The camera and the sheets it passes | `screens.js`, loaded with `import()` |
 | `js/router.js` | Reads and sets the address | `screens.js`, `shell.js` |
-| `js/voyage.js` | From a card, through its object, to its page | `screens.js`, loaded with `import()` |
+| `js/zoom.js` | From a card into its page | `screens.js` |
 | `js/shell.js` | Header and frame of every page | `screens.js`, loaded with `import()` |
 | `js/marks.js` | The brushed arrow and the letters of the name | dashboard, shell, sections |
 | `js/ui.js` | Buttons, fields, dialogs, notices, states | the sections |
-| `js/objects/`, `js/sections/`, `js/data/` | See [PLATFORM.md](PLATFORM.md) | |
-| `js/vendor/three.js` | Three.js 0.188, only the parts used | `js/objects/studio.js` |
+| `js/sections/`, `js/data/` | See [PLATFORM.md](PLATFORM.md) | |
 | `js/dashboard.js` | Header and four cards; the list is `SECTIONS` | `screens.js`, loaded with `import()` |
 | `js/art/tree.js` | `paintTree`, `paintFoot`, `paintSpray`, `finish` | `main.js`, `descent.js`, `passing.js` |
 | `js/art/passing.js` | `paintBranches`, `paintBands`, `scatterLeaves` | `descent.js` |
@@ -74,7 +73,7 @@ The entrance is `<main class="scene">`: three canvases (`#far`, `#back`, `#front
 
 ## Status
 
-- Built: entrance, descent, dashboard, the four card animations, Journal, Calendar and Expenses.
+- Built: entrance, descent, dashboard, the zoom into a card, Journal, Calendar and Expenses.
 - Refinement is a placeholder on purpose; jay has larger plans for it.
 - Records live in a database in the browser (IndexedDB), which is what the pages read and write. Signed in, that database is the account's and is kept the same as Supabase: [ACCOUNTS.md](ACCOUNTS.md). Visitors can browse and change nothing.
 

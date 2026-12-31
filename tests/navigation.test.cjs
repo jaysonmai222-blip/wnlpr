@@ -1,5 +1,5 @@
 // Goes from the dashboard to every section and back in a real browser: node tests/navigation.test.cjs
-// Sections and most objects are stand-ins, so this tests the way there and nothing else.
+// Sections are stand-ins, so this tests the way there and nothing else.
 // Needs Playwright, as tests/entrance.test.cjs does; words after the name pick out tests.
 
 const assert = require('node:assert/strict');
@@ -11,8 +11,7 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 const ROOT = path.join(__dirname, '..');
-// The drawing is done by the processor here, and is slow: two at once are the most.
-const AT_ONCE = Math.max(1, Math.min(2, os.availableParallelism() - 1));
+const AT_ONCE = Math.max(1, Math.min(4, os.availableParallelism() - 1));
 const TYPES = {
   '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2',
 };
@@ -38,34 +37,6 @@ let browser;
 let address;
 const running = new AsyncLocalStorage();
 
-// A door that opens on blank paper: the least an object can be. See docs/PLATFORM.md.
-const OBJECT = `
-  import { THREE, PALETTE, release, smooth } from './studio.js';
-  export function createStandIn() {
-    window.made = (window.made ?? 0) + 1;
-    const group = new THREE.Group();
-    const box = (w, h, d, color) => new THREE.Mesh(
-      new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color }));
-    const hinge = new THREE.Group();
-    const leaf = box(0.74, 0.98, 0.04, '#ff0000');
-    leaf.position.x = 0.37;
-    hinge.add(leaf);
-    hinge.position.set(-0.37, 0, 0.1);
-    const page = new THREE.Mesh(new THREE.PlaneGeometry(0.7, 0.94), new THREE.MeshBasicMaterial({ color: PALETTE.page }));
-    page.position.z = 0.081;
-    group.add(box(0.76, 1, 0.16, '#ff0000'), hinge, page);
-    const position = new THREE.Vector3();
-    const normal = new THREE.Vector3(0, 0, 1);
-    const up = new THREE.Vector3(0, 1, 0);
-    return {
-      group, width: 0.76, duration: 2400,
-      seek(ms) { hinge.rotation.y = -2 * smooth(300, 2400, ms); },
-      focus() { page.getWorldPosition(position); return { position, normal, up, width: 0.7, height: 0.94 }; },
-      approach(p) { page.material.color.set(PALETTE.page).lerp(new THREE.Color(PALETTE.paper), p); },
-      dispose() { window.freed = (window.freed ?? 0) + 1; release(group); },
-    };
-  }`;
-
 const section = (name) => `
   export function createSection({ body, go, detail }) {
     const title = document.createElement('h1');
@@ -77,35 +48,36 @@ const section = (name) => `
     return { update(next) { title.textContent = '${name}:' + next; }, destroy() { window.open_--; } };
   }`;
 
-// The voyage as it is, with a hand on it.
-const HANDLE = `
-  import * as real from './voyage.js?real';
-  export function createVoyages(options) {
-    const voyages = window.voyages = real.createVoyages(options);
-    const { play } = voyages;
-    voyages.play = (...given) => {
-      window.plays = (window.plays ?? 0) + 1;
-      return play(...given).then((covered) => {
-        if (covered) window.covered = (window.covered ?? 0) + 1;
-        return covered;
-      });
-    };
-    return voyages;
-  }`;
+// Every zoom is counted, and stands still where window.held says, in ms.
+const HANDLE = () => {
+  const { animate } = Element.prototype;
+  window.zoom = [];
+  Element.prototype.animate = function (frames, options) {
+    const animation = animate.call(this, frames, options);
+    if (options.duration !== 850) return animation;
+    if (this.matches('.dashboard-sheet') && 'transform' in frames[0]) {
+      window.zooms = (window.zooms ?? 0) + 1;
+      window.zoom = [];
+    }
+    window.zoom.push(animation);
+    if (window.held !== undefined) {
+      animation.pause();
+      animation.currentTime = window.held;
+    }
+    return animation;
+  };
+};
 
-/** object: the source of every object's module, null for a missing one, undefined for the real ones. */
-async function open({ size = SMALL, hash = '', object = OBJECT, sections = section, init, ...options } = {}) {
+async function open({ size = SMALL, hash = '', sections = section, ...options } = {}) {
   const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, ...options });
   running.getStore().push(context);
   const page = await context.newPage();
   page.errors = [];
   page.on('pageerror', (error) => page.errors.push(String(error)));
   page.on('console', (message) => message.type() === 'error' && page.errors.push(message.text()));
-  if (init) await page.addInitScript(init);
+  await page.addInitScript(HANDLE);
   const script = (body) => (route) => (body === null
     ? route.abort() : route.fulfill({ contentType: 'text/javascript', body }));
-  await page.route(/\/js\/voyage\.js$/, script(HANDLE));
-  if (object !== undefined) await page.route(/\/js\/objects\/(book|calendar|vault|forge)\.js/, script(object));
   for (const name of sections ? SECTIONS : []) {
     await page.route(new RegExp(`/js/sections/${name}\\.js`), script(sections(name)));
   }
@@ -139,9 +111,9 @@ async function onSection(page, name, detail = '') {
     && document.title.toLowerCase().startsWith(wanted), [name, `${name}:${detail}`], { timeout: 40000 });
   await page.waitForTimeout(450);
   const state = await page.evaluate(() => ({
-    voyage: document.querySelectorAll('canvas.voyage').length,
-    left: document.querySelectorAll('.voyage-shade, .is-chosen, [aria-busy]').length,
-    dimmed: [...document.querySelectorAll('#dashboard *')].filter((el) => el.style.opacity).length,
+    left: document.querySelectorAll('.is-chosen, .is-arriving').length,
+    moving: [document.querySelector('.dashboard-sheet'), document.getElementById('shell')]
+      .filter((el) => getComputedStyle(el).transform !== 'none').length,
     current: document.querySelector('.shell-nav [aria-current="page"]')?.textContent,
     shown: Number(getComputedStyle(document.getElementById('shell')).opacity),
     inert: [document.getElementById('dashboard').inert, document.getElementById('shell').inert],
@@ -149,7 +121,7 @@ async function onSection(page, name, detail = '') {
     open: window.open_,
   }));
   assert.deepEqual(state, {
-    voyage: 0, left: 0, dimmed: 0, current: name[0].toUpperCase() + name.slice(1), shown: 1, inert: [true, false], focus: true, open: 1,
+    left: 0, moving: 0, current: name[0].toUpperCase() + name.slice(1), shown: 1, inert: [true, false], focus: true, open: 1,
   });
 }
 
@@ -161,39 +133,18 @@ async function press(page, name) {
   await card(page, name).click();
 }
 
-/** Presses a card and holds the voyage at its first moment. */
-async function hold(page, name) {
-  await page.waitForFunction(() => window.voyages);
-  await page.evaluate(() => window.voyages.seek(0));
+/** Presses a card and holds the zoom at one moment; go() lets it run on. */
+async function hold(page, name, ms = 0) {
+  await page.evaluate((at) => { window.held = at; window.zoom = []; }, ms);
   await press(page, name);
-  await page.waitForSelector('canvas.voyage', { state: 'attached', timeout: 20000 });
+  await page.waitForFunction(() => window.zoom.length > 3);
 }
-
-/** Where the red of the object is on screen at a moment, in CSS px; and one corner's colour. */
-const look = (page, ms) => page.evaluate((at) => {
-  voyages.seek(at === 'end' ? voyages.length : at);
-  const canvas = document.querySelector('canvas.voyage');
-  const copy = document.createElement('canvas');
-  copy.width = canvas.width;
-  copy.height = canvas.height;
-  const context = copy.getContext('2d', { willReadFrequently: true });
-  context.drawImage(canvas, 0, 0);
-  const { data } = context.getImageData(0, 0, copy.width, copy.height);
-  const box = { left: Infinity, top: Infinity, right: -1, bottom: -1 };
-  let paper = 0;
-  for (let i = 0; i < data.length; i += 4) {
-    const [r, g, b, a] = data.subarray(i, i + 4);
-    if (Math.abs(r - 242) < 2 && Math.abs(g - 236) < 2 && Math.abs(b - 224) < 2 && a === 255) paper++;
-    if (a < 200 || r < g * 2 || r < 40) continue;
-    const x = (i / 4) % copy.width;
-    const y = Math.floor(i / 4 / copy.width);
-    box.left = Math.min(box.left, x);
-    box.right = Math.max(box.right, x);
-    box.top = Math.min(box.top, y);
-    box.bottom = Math.max(box.bottom, y);
-  }
-  return { box, paper: paper / (data.length / 4) };
-}, ms);
+/** Nothing of a zoom is left on the dashboard. */
+const untouched = async (page) => assert.equal(await page.evaluate(() => (
+  [...document.querySelectorAll('.dashboard-sheet, .dashboard-mist, .card-heading, .card-text')]
+    .filter((el) => getComputedStyle(el).opacity !== '1' || getComputedStyle(el).transform !== 'none').length)), 0);
+const seek = (page, ms) => page.evaluate((at) => window.zoom.forEach((each) => { each.currentTime = at; }), ms);
+const go = (page) => page.evaluate(() => { delete window.held; window.zoom.forEach((each) => each.play()); });
 
 async function checkFits(page, where) {
   const over = await page.evaluate(() => [...document.querySelectorAll('html, body, .shell, .shell-sheet')]
@@ -236,30 +187,40 @@ const tests = {
     await page.evaluate(() => { location.hash = '#nonsense'; });
     await screenIs(page, 'dashboard');
     assert.equal(await count(page, 'open_'), 0);
-    assert.equal(await count(page, 'plays'), 0);
+    assert.equal(await count(page, 'zooms'), 0);
     assert.deepEqual(page.errors, []);
   },
 
-  async 'the object comes out of its own card, and ends as paper'() {
-    for (const name of SECTIONS) {
-      const page = await open();
+  async 'the page comes out of its own card and fills the screen'() {
+    for (const size of [[1440, 900], [844, 390], [390, 844], [320, 568]]) {
+      const page = await open({ size });
       await toDashboard(page);
-      const box = await card(page, name).boundingBox();
-      await hold(page, name);
-      for (const ms of [250, 500, 700]) {
-        const { box: red } = await look(page, ms);
-        assert.ok(red.right > red.left, `${name}: nothing is seen at ${ms} ms`);
-        assert.ok(red.left >= box.x && red.right <= box.x + box.width && red.top >= box.y
-          && red.bottom <= box.y + box.height, `${name}: outside its card at ${ms} ms`);
+      for (const name of SECTIONS) {
+        await card(page, name).scrollIntoViewIfNeeded();
+        const box = await card(page, name).boundingBox();
+        await hold(page, name);
+        const places = [];
+        for (const ms of [0, 300, 500, 849]) {
+          await seek(page, ms);
+          places.push(await page.evaluate((id) => {
+            const [a, b] = [document.getElementById('shell'), document.querySelector(`.card[data-section="${id}"]`)]
+              .map((el) => el.getBoundingClientRect());
+            // Where the page lies within the card, as shares of the card.
+            return { width: a.width, x: (a.x - b.x) / b.width, y: (a.y - b.y) / b.height, w: a.width / b.width, h: a.height / b.height };
+          }, name));
+        }
+        const where = `${name} at ${size.join('x')}`;
+        assert.ok(Math.abs(places[0].width - places[0].w * box.width) < 1, `${where}: the card jumps`);
+        for (const { x, y, w, h } of places) {
+          assert.ok(x > -0.01 && y > -0.01 && x + w < 1.01 && y + h < 1.01, `${where}: outside its card`);
+          assert.ok(Math.abs(x - places[0].x) < 0.01 && Math.abs(y - places[0].y) < 0.01, `${where}: slides within its card`);
+        }
+        assert.ok(places[1].width > places[0].width && Math.abs(places[3].width - size[0]) < 2, `${where}: does not fill the screen`);
+        await go(page);
+        await onSection(page, name);
+        await page.goBack();
+        await onDashboard(page);
       }
-      const { box: big } = await look(page, 2200);
-      assert.ok(big.bottom - big.top > box.height * 1.1, `${name}: no larger than its card`);
-      assert.ok(big.left >= 0 && big.right < SMALL[0] && big.top >= 0 && big.bottom < SMALL[1], `${name}: off the screen`);
-      const { paper } = await look(page, 'end');
-      assert.equal(paper, 1, `${name}: the end is not all paper`);
-      await page.evaluate(() => voyages.seek(null));
-      await onSection(page, name);
-      assert.equal(await count(page, 'covered'), 1);
       assert.deepEqual(page.errors, []);
       await page.context().close();
     }
@@ -274,9 +235,9 @@ const tests = {
     const { x, y } = await card(page, 'calendar').boundingBox();
     await page.mouse.click(x + 20, y + 20);
     await page.evaluate(() => document.querySelector('.card[data-section="expenses"]').click());
-    await page.evaluate(() => voyages.seek(null));
+    await go(page);
     await onSection(page, 'journal');
-    assert.equal(await count(page, 'plays'), 1);
+    assert.equal(await count(page, 'zooms'), 1);
     assert.deepEqual(page.errors, []);
   },
 
@@ -290,11 +251,9 @@ const tests = {
       else await page.getByRole('link', { name: 'Dashboard', exact: true }).click();
       await onDashboard(page);
       assert.equal(await focused(page), name);
+      await untouched(page);
     }
-    assert.equal(await count(page, 'covered'), 3);
-    await page.evaluate(() => voyages.rest()); // the pointer over a card has one more made ready
-    await page.waitForFunction(() => window.made === window.freed);
-    assert.equal(await page.locator('canvas:not(.scene canvas)').count(), 0);
+    assert.equal(await count(page, 'zooms'), 3);
     assert.equal(await count(page, 'open_'), 0);
     assert.deepEqual(page.errors, []);
   },
@@ -302,28 +261,27 @@ const tests = {
   async 'Back on the way returns to the dashboard'() {
     const page = await open();
     await toDashboard(page);
-    await hold(page, 'calendar');
-    await look(page, 1500);
-    await page.goBack();
+    await hold(page, 'calendar', 400);
+    await page.evaluate(() => { delete window.held; });
+    await page.goBack(); // it turns round where it is
     await onDashboard(page);
     await page.waitForTimeout(450);
-    assert.equal(await page.locator('canvas.voyage, .voyage-shade, .is-chosen').count(), 0);
+    assert.equal(await page.locator('.is-chosen, .is-arriving').count(), 0);
     assert.equal(await page.locator('#shell').isVisible(), false);
     assert.equal(await count(page, 'open_'), 0);
-    assert.equal(await card(page, 'journal').evaluate((el) => getComputedStyle(el.parentElement).opacity), '1');
-    await page.evaluate(() => voyages.seek(null));
+    await untouched(page);
     await press(page, 'expenses'); // and it all works again
     await onSection(page, 'expenses');
     assert.deepEqual(page.errors, []);
   },
 
-  async 'turning the screen on the way ends it early'() {
+  async 'turning the screen on the way still arrives'() {
     const page = await open();
     await toDashboard(page);
     await hold(page, 'journal');
     await page.setViewportSize({ width: 460, height: 640 });
+    await go(page);
     await onSection(page, 'journal');
-    assert.equal(await count(page, 'covered'), 0);
     assert.deepEqual(page.errors, []);
   },
 
@@ -336,42 +294,23 @@ const tests = {
       await page.getByRole('link', { name: 'AEVUM, back to the dashboard' }).click();
       await onDashboard(page);
     }
-    assert.equal(await count(page, 'plays'), 0);
-    assert.equal(await count(page, 'made'), 0);
+    assert.equal(await count(page, 'zooms'), 0);
     assert.deepEqual(page.errors, []);
   },
 
-  async 'whatever breaks, the section still comes'() {
-    const noWebGL = () => {
-      const { getContext } = HTMLCanvasElement.prototype;
-      HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
-        return kind.startsWith('webgl') ? null : getContext.call(this, kind, ...rest);
-      };
-    };
-    const cases = {
-      'no WebGL': { init: noWebGL },
-      'missing object': { object: null },
-      'object that throws': { object: 'export function createX() { throw new Error("broken"); }' },
-      'object that breaks midway': { object: OBJECT.replace('seek(ms) {', 'seek(ms) { if (ms > 600 && document.querySelector("canvas.voyage")) throw new Error("broken");') },
-    };
-    for (const [kind, options] of Object.entries(cases)) {
-      const page = await open(options);
-      await toDashboard(page);
-      await press(page, 'journal');
-      await onSection(page, 'journal');
-      assert.equal(await count(page, 'covered'), 0, kind);
-      assert.ok(page.errors.some((text) => text.startsWith('AEVUM: the way to the page')), `${kind}: not noted`);
-      await page.context().close();
-    }
-  },
-
-  async 'losing the drawing context midway still arrives'() {
+  async 'if the zoom breaks, the section still comes'() {
     const page = await open();
     await toDashboard(page);
-    await hold(page, 'journal');
-    await page.evaluate(() => document.querySelector('canvas.voyage').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext());
+    await page.evaluate(() => {
+      const { animate } = Element.prototype;
+      Element.prototype.animate = function (frames, options) {
+        if (options.duration === 850) throw new Error('broken');
+        return animate.call(this, frames, options);
+      };
+    });
+    await press(page, 'journal');
     await onSection(page, 'journal');
-    assert.equal(await count(page, 'covered'), 0);
+    assert.ok(page.errors.some((text) => text.startsWith('AEVUM: the way to the page')), 'not noted');
   },
 
   async 'a missing section says so, and lets one try again'() {
@@ -397,7 +336,7 @@ const tests = {
     assert.equal(await focused(page), 'journal');
     await press(page, 'calendar');
     await onSection(page, 'calendar');
-    assert.equal(await count(page, 'covered'), 1);
+    assert.equal(await count(page, 'zooms'), 1);
     await page.reload();
     await onSection(page, 'calendar');
     assert.deepEqual(page.errors, []);
@@ -425,22 +364,6 @@ const tests = {
     }
   },
 
-  async 'the real objects play to the end'() {
-    const names = { journal: 'book', calendar: 'calendar', expenses: 'vault', refinement: 'forge' };
-    for (const [name, file] of Object.entries(names)) {
-      if (!fs.existsSync(path.join(ROOT, `js/objects/${file}.js`))) continue;
-      const page = await open({ size: [360, 300], object: undefined });
-      await toDashboard(page);
-      await hold(page, name);
-      const { paper } = await look(page, 'end');
-      assert.equal(paper, 1, `${name}: the end is not all paper`);
-      await page.evaluate(() => voyages.seek(null));
-      await onSection(page, name);
-      assert.equal(await count(page, 'covered'), 1, name);
-      assert.deepEqual(page.errors, []);
-      await page.context().close();
-    }
-  },
 };
 
 (async () => {

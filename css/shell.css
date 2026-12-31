@@ -16,6 +16,7 @@
 }
 
 .shell[hidden] { display: none; }
+.shell.is-arriving { background: none; } /* only its writing, on the card it comes out of: js/zoom.js */
 .shell.is-waiting { visibility: hidden; } /* laid out, so that a section can measure itself */
 
 /* Only this scrolls; the paper stays where it is. */

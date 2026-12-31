@@ -2,29 +2,6 @@
 
 Contracts between the parts. How the entrance and dashboard work is in [PROJECT.md](PROJECT.md).
 
-## Objects (`js/objects/`)
-
-Each card has a physical object, drawn with the small Three.js build in `js/vendor/three.js`. Import `THREE` and the helpers from `./studio.js`, never the vendor file. `book.js`, `calendar.js`, `vault.js` and `forge.js` each export one function:
-
-```
-createX({ now }) -> {
-  group,        // Object3D. One unit is the object's height at rest; centred on the origin; faces +z.
-  width,        // its width at rest, in units, everything included
-  duration,     // ms of its own performance, 2400 to 3400
-  seek(ms),     // poses everything for that moment. A pure function of ms, in any order, 0 to duration and beyond.
-  focus(),      // { position, normal, up, width, height } in world space (Vector3s and numbers): the flat
-                // rectangle the camera ends on, at the current pose
-  approach(p),  // 0 to 1 while the camera closes in; at 1 the focus rectangle is exactly PALETTE.paper, unlit
-  dispose(),    // frees everything it made
-}
-```
-
-The stage, not the object, brings it up out of the card, moves the camera and fades to the page. The object only turns and works its own parts. At ms 0 it is at rest and closed, seen from the front.
-
-No clocks, timers or `Math.random` in an object: the same ms always gives the same picture. No allocation in `seek`. Meshes cast and receive shadows. Under 120,000 triangles and 60 draw calls.
-
-Look at one with `node tests/shoot-object.cjs book /tmp/book.png 0,800,1600,2600`, or serve the folder and open `tests/object.html?object=book`.
-
 ## Sections (`js/sections/`)
 
 `journal.js`, `calendar.js`, `expenses.js` and `refinement.js` each export:
