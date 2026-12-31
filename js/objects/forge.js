@@ -12,9 +12,9 @@ const PLACES = [-0.02, -0.15, 0.1]; // and where along the blade
 const REACH = [0.3, 0.52, 1.3]; // how far the finish has run from each once it settles
 const SWORD = { from: 180, down: 860 };
 
-const TIP = 0.42; // radians the whole scene leans toward the viewer
+const TIP = 0.45; // radians the whole scene leans toward the viewer
 const TURN = 0.17; // and turns, for a three-quarter view
-const LEAN = 0.54; // the swage's slope, which turns the flat of the blade to the viewer
+const LEAN = 0.45; // the swage's slope, which turns the flat of the blade to the viewer
 
 const BLOCK = 0.15; // heights, floor up
 const ANVIL = 0.55;
@@ -22,6 +22,7 @@ const ANVIL = 0.55;
 // The blade in its own space: x along it, y across it, z out of its face.
 const BLADE = { from: -0.6, tip: 0.9, point: 0.745, edge: -0.049, ridge: 0.049, spine: 0.071, half: 0.0115 };
 const CURVE = 0.075; // rise at one unit from the middle, squared with distance
+const BED = 0.034; // how high the middle of the slope stands off the anvil
 const FACE = Math.atan2(BLADE.half - 0.0006, BLADE.ridge - BLADE.edge); // the slope of the flat below the ridge
 
 const SPARKS = 14; // to a strike
@@ -39,7 +40,7 @@ export function createForge() {
 
   // Where the blade lies: the middle of the swage's slope, z square to it.
   const bed = new THREE.Group();
-  bed.position.set(0, BLOCK + ANVIL + 0.05, 0);
+  bed.position.set(0, BLOCK + ANVIL + BED, 0);
   bed.rotation.x = LEAN - Math.PI / 2;
   scene.add(bed);
   const { sword, finish } = buildSword(materials);
@@ -72,9 +73,9 @@ export function createForge() {
   scene.scale.setScalar(unit);
   bounds.getCenter(scene.position).multiplyScalar(-unit);
 
-  const swordParts = shadowed(sword);
-  const hammerParts = shadowed(swing);
-  const quiet = (parts, on) => { for (const part of parts) part.castShadow = on; };
+  // What fades in takes its shadow with it.
+  const swordShade = fadingShadow(sword);
+  const hammerShade = fadingShadow(swing);
 
   function seek(ms) {
     const t = clamp(ms, 0, DURATION);
@@ -88,7 +89,7 @@ export function createForge() {
     const touch = t > SWORD.down - 40 ? Math.sin(clamp((t - SWORD.down + 40) / 170) * Math.PI) : 0;
     sword.visible = shown > 0;
     materials.fadeSword(shown);
-    quiet(swordParts, shown > 0.4);
+    swordShade.density.value = shown;
     // Down in bed space is mostly -z; a little y keeps the fall upright on screen.
     sword.position.set(0, fall * 0.12, BLADE.half + 0.001 + fall * 0.22 + touch * 0.0035 - ring * 0.0035);
     sword.rotation.y = fall * 0.03 + touch * 0.0022 + ring * 0.005;
@@ -102,8 +103,9 @@ export function createForge() {
     // The hammer: in from the upper right, three blows, and away the same way.
     const here = smooth(760, 1130, t) * (1 - smooth(2880, 3230, t));
     swing.visible = here > 0;
-    materials.fadeHammer(smooth(0, 0.6, here));
-    quiet(hammerParts, here > 0.35);
+    const solidity = smooth(0, 0.6, here);
+    materials.fadeHammer(solidity);
+    hammerShade.density.value = solidity;
     const away = 1 - here;
     const lift = heft(t);
     const between = smooth(1560, 1800, t);
@@ -135,6 +137,8 @@ export function createForge() {
     focus,
     approach(p) { finish.near.value = clamp(p); },
     dispose() {
+      swordShade.material.dispose();
+      hammerShade.material.dispose();
       sparks.mesh.dispose();
       release(group);
     },
@@ -165,11 +169,20 @@ function recoil(s) {
 
 // ---- building ----
 
-const shadowed = (node) => {
-  const parts = [];
-  node.traverse((part) => part.isMesh && part.castShadow && parts.push(part));
-  return parts;
-};
+/** Gives everything under a node a shadow that thins to nothing: a sieve, which the soft edge of the shadow blurs. */
+function fadingShadow(node) {
+  const density = { value: 1 };
+  const material = new THREE.MeshBasicMaterial();
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uDensity = density;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uDensity;')
+      .replace('#include <clipping_planes_fragment>', `
+        if (fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))) >= uDensity) discard;`);
+  };
+  node.traverse((part) => { if (part.isMesh) part.customDepthMaterial = material; });
+  return { density, material };
+}
 
 function solid(geometry, material) {
   const mesh = new THREE.Mesh(geometry, material);
@@ -308,7 +321,7 @@ const eased = (r, count = 4) => Array.from({ length: count + 1 }, (_, i) => {
   return [r * (1 - Math.cos(a)), r * (1 - Math.sin(a))]; // how far in, how far below
 });
 
-function buildAnvil({ iron, face, timber, dark }) {
+function buildAnvil({ iron, face, timber, dark, swage }) {
   const root = new THREE.Group();
 
   // Timber, its corners softened by use.
@@ -378,26 +391,19 @@ function buildAnvil({ iron, face, timber, dark }) {
   hole(new THREE.PlaneGeometry(0.042, 0.042), -0.35, 0.05);
   hole(new THREE.CircleGeometry(0.011, 24), -0.29, 0.085);
 
-  // The swage: a low wedge of iron that holds the blade with its flat toward the smith.
-  const rise = Math.tan(LEAN);
+  // The swage: a low footed block of the same iron, its top sloped to turn the blade's flat
+  // toward the smith. Drawn from its end, the back of it to the right.
+  const slope = (x) => BED + 0.0005 + x * Math.tan(LEAN);
   const profile = new THREE.Shape();
-  const slope = (z) => 0.05 - z * rise;
-  profile.moveTo(-0.076, 0.004);
-  profile.lineTo(0.066, 0.004);
-  profile.lineTo(0.066, slope(-0.062) - 0.006);
-  profile.lineTo(0.058, slope(-0.058));
-  profile.lineTo(-0.056, slope(0.056));
-  profile.lineTo(-0.06, slope(0.056) + 0.006); // a small lip under the edge
-  profile.lineTo(-0.07, slope(0.056) + 0.004);
-  profile.lineTo(-0.076, slope(0.056) - 0.004);
-  const long = 0.3;
-  const wedge = new THREE.ExtrudeGeometry(profile, { depth: long, bevelEnabled: true, bevelSize: 0.0035, bevelThickness: 0.0035, bevelOffset: -0.0035, bevelSegments: 2 });
-  wedge.rotateY(Math.PI / 2);
-  wedge.translate(-long / 2 - 0.02, top - 0.007, 0);
-  const swage = solid(wedge, face.clone());
-  swage.material.vertexColors = false;
-  swage.material.color.set('#4c4b4c');
-  root.add(swage);
+  [[-0.062, 0], [0.066, 0], [0.066, 0.013], [0.054, 0.017], [0.0525, slope(0.047)], [0.047, slope(0.047)], [-0.044, slope(-0.044)], [-0.05, 0.009], [-0.062, 0.007]]
+    .forEach(([x, y], i) => (i ? profile.lineTo(x, y) : profile.moveTo(x, y)));
+  const long = 0.23;
+  const block = new THREE.ExtrudeGeometry(profile, { depth: long, bevelEnabled: true, bevelSize: 0.003, bevelThickness: 0.004, bevelOffset: -0.003, bevelSegments: 3 });
+  block.rotateY(Math.PI / 2);
+  block.translate(-long / 2, top - 0.001, 0);
+  const { uv, position } = block.attributes;
+  for (let i = 0; i < uv.count; i += 1) uv.setXY(i, position.getX(i) * 2, (position.getZ(i) - position.getY(i)) * 2);
+  root.add(solid(block, swage));
   return root;
 }
 
@@ -595,33 +601,55 @@ function buildSparks() {
 
 // ---- surfaces ----
 
-/** Soft noise that repeats at the edges. cells: how many across and down. */
-function clouds(seed) {
-  const table = new Float32Array(4096);
+/**
+ * A square of soft noise that repeats at the edges, as numbers from 0 to 1. Each layer is
+ * [cells across, cells down, weight]. Columns are worked out once and rows blended in turn,
+ * because this runs while someone waits.
+ */
+function clouds(size, layers, seed) {
+  const field = new Float32Array(size * size);
   let s = seed;
-  for (let i = 0; i < table.length; i += 1) {
-    s = (s * 16807) % 2147483647;
-    table[i] = s / 2147483647;
+  for (const [across, down, weight] of layers) {
+    const table = new Float32Array(across * down);
+    for (let i = 0; i < table.length; i += 1) {
+      s = (s * 16807) % 2147483647;
+      table[i] = s / 2147483647;
+    }
+    const ease = (t) => t * t * (3 - 2 * t);
+    // The table's rows drawn out to the full width, then blended downwards.
+    const row = (j, into) => {
+      for (let x = 0; x < size; x += 1) {
+        const u = (x * across) / size;
+        const i = Math.floor(u);
+        const a = table[j * across + i];
+        into[x] = a + (table[j * across + ((i + 1) % across)] - a) * ease(u - i);
+      }
+      return into;
+    };
+    let upper = row(0, new Float32Array(size));
+    let lower = row(1 % down, new Float32Array(size));
+    let at = 0;
+    for (let y = 0; y < size; y += 1) {
+      const v = (y * down) / size;
+      const j = Math.floor(v);
+      if (j !== at) {
+        [upper, lower] = [lower, row((j + 1) % down, upper)];
+        at = j;
+      }
+      const t = ease(v - j);
+      const start = y * size;
+      for (let x = 0; x < size; x += 1) field[start + x] += (upper[x] + (lower[x] - upper[x]) * t) * weight;
+    }
   }
-  return (u, v, across, down) => {
-    const x = u * across;
-    const y = v * down;
-    const [i, j] = [Math.floor(x), Math.floor(y)];
-    const [a, b] = [x - i, y - j].map((t) => t * t * (3 - 2 * t));
-    const at = (p, q) => table[((p % across) + (q % down) * 61 + across * 7) & 4095];
-    return mix(mix(at(i, j), at(i + 1, j), a), mix(at(i, j + 1), at(i + 1, j + 1), a), b);
-  };
+  return field;
 }
 
+/** A texture from numbers: tone(i) gives a pixel's colour as 0xBBGGRR. */
 function painted(size, colour, tone) {
   const texture = drawn(size, size, (context) => {
     const image = context.createImageData(size, size);
-    for (let y = 0; y < size; y += 1) {
-      for (let x = 0; x < size; x += 1) {
-        const [r, g, b] = tone(x / size, y / size);
-        image.data.set([r * 255, g * 255, b * 255, 255], (y * size + x) * 4);
-      }
-    }
+    const pixels = new Uint32Array(image.data.buffer);
+    for (let i = 0; i < pixels.length; i += 1) pixels[i] = 0xff000000 | tone(i);
     context.putImageData(image, 0, 0);
   }, { colour });
   texture.wrapS = THREE.RepeatWrapping;
@@ -629,45 +657,43 @@ function painted(size, colour, tone) {
   return texture;
 }
 
-function surfaces() {
-  const noise = clouds(4177);
-  // Forged iron: broad hammer marks, then fine tooth, then a few pits.
-  const forged = (u, v) => {
-    const broad = noise(u, v, 9, 9) * 0.45 + noise(u, v, 19, 19) * 0.25;
-    const fine = noise(u, v, 64, 64) * 0.16 + noise(u, v, 128, 128) * 0.14;
-    const pit = clamp((noise(u, v, 40, 40) - 0.83) * 5) * 0.4;
-    return clamp(broad + fine - pit);
-  };
-  const relief = painted(512, false, (u, v) => Array(3).fill(forged(u, v)));
-  const gloss = painted(512, false, (u, v) => {
-    const g = 0.72 + 0.28 * forged(u + 0.37, v + 0.11);
-    return [g, g, g];
-  });
-  const tone = painted(512, true, (u, v) => {
-    const g = 0.74 + 0.26 * noise(u, v, 7, 7) - 0.12 * noise(u, v, 31, 31);
-    return [g, g * 0.99, g * 0.985];
-  });
-  const grain = (across, down) => (u, v) => {
-    const wave = v + 0.012 * noise(u, v, 3, 5);
-    const line = noise(u, wave, across, down) * 0.55 + noise(u, wave, across * 3, down * 3) * 0.45;
-    return line;
-  };
-  const oak = grain(3, 46);
-  const oakTone = painted(1024, true, (u, v) => {
-    const g = 0.5 + 0.5 * oak(u, v) - 0.35 * clamp((oak(u + 0.2, v) - 0.7) * 6);
-    return [g, g * 0.96, g * 0.9];
-  });
-  const oakRelief = painted(1024, false, (u, v) => Array(3).fill(oak(u, v)));
+const pixel = (r, g, b) => ((b * 255) << 16) | ((g * 255) << 8) | (r * 255);
 
-  const metal = (options) => new THREE.MeshStandardMaterial({ map: tone, roughnessMap: gloss, bumpMap: relief, metalness: 0.75, ...options });
+function surfaces() {
+  // Forged iron: broad hammer marks, then fine tooth, then a few pits. The relief is read
+  // from red and the roughness from green, so one texture does for both.
+  const size = 512;
+  const forged = clouds(size, [[9, 9, 0.45], [19, 19, 0.25], [64, 64, 0.16], [128, 128, 0.14]], 4177);
+  const pits = clouds(size, [[40, 40, 1]], 911);
+  const relief = painted(size, false, (i) => {
+    const depth = clamp(forged[i] - clamp((pits[i] - 0.83) * 5) * 0.4);
+    return pixel(depth, 0.72 + 0.28 * forged[(i + 71869) % forged.length], 0);
+  });
+  const patina = clouds(256, [[7, 7, 0.26], [31, 31, -0.12]], 5021);
+  const tone = painted(256, true, (i) => {
+    const g = 0.74 + patina[i];
+    return pixel(g, g * 0.99, g * 0.985);
+  });
+  // Timber: long streaks, with a few darker lines of grain. Its own colour serves as its relief.
+  const oak = clouds(size, [[3, 46, 0.55], [9, 138, 0.45]], 7741);
+  const lines = clouds(size, [[4, 61, 0.6], [7, 110, 0.4]], 2609);
+  const sway = Array.from({ length: size }, (_, x) => Math.round(4 * Math.sin((x / size) * Math.PI * 2) + 2 * Math.sin((x / size) * Math.PI * 6 + 1)));
+  const grain = painted(size, true, (i) => {
+    const at = (i + sway[i % size] * size + oak.length) % oak.length;
+    const g = 0.5 + 0.5 * oak[at] - 0.35 * clamp((lines[at] - 0.7) * 6);
+    return pixel(g, g * 0.96, g * 0.9);
+  });
+
+  const metal = (options) => new THREE.MeshStandardMaterial({ map: tone, roughnessMap: relief, bumpMap: relief, metalness: 0.75, ...options });
   const iron = metal({ color: '#5b5b5d', metalness: 0.5, roughness: 0.56, bumpScale: 3, vertexColors: true });
   const face = metal({ color: '#85858a', metalness: 0.65, roughness: 0.5, bumpScale: 0.7, vertexColors: true });
-  const timber = new THREE.MeshStandardMaterial({ map: oakTone, bumpMap: oakRelief, bumpScale: 2.5, color: '#3f3026', roughness: 0.86 });
+  const swage = metal({ color: '#4b4a4b', metalness: 0.5, roughness: 0.6, bumpScale: 2 });
+  const timber = new THREE.MeshStandardMaterial({ map: grain, bumpMap: grain, bumpScale: 2.5, color: '#3f3026', roughness: 0.86 });
   const dark = new THREE.MeshBasicMaterial({ color: '#0f0d0b' });
 
   const fades = { transparent: true };
   const head = metal({ color: '#5f5952', roughness: 0.56, bumpScale: 1.2, vertexColors: true, ...fades });
-  const handle = new THREE.MeshStandardMaterial({ map: oakTone, bumpMap: oakRelief, bumpScale: 0.8, color: '#a07b55', roughness: 0.66, ...fades });
+  const handle = new THREE.MeshStandardMaterial({ map: grain, bumpMap: grain, bumpScale: 0.8, color: '#a07b55', roughness: 0.66, ...fades });
   const brass = new THREE.MeshStandardMaterial({ color: '#6e5a38', metalness: 0.7, roughness: 0.55, ...fades });
   const fitting = metal({ color: '#3d3833', roughness: 0.6, bumpScale: 0.8, ...fades });
   const cloth = new THREE.MeshStandardMaterial({ color: '#1f1b18', roughness: 0.88, side: THREE.DoubleSide, ...fades });
@@ -676,7 +702,7 @@ function surfaces() {
 
   const swordSurfaces = [steel, brass, fitting, cloth, skin];
   return {
-    iron, face, timber, dark, head, handle, brass, fitting, cloth, skin, steel, finish,
+    iron, face, timber, dark, swage, head, handle, brass, fitting, cloth, skin, steel, finish,
     fadeSword(v) { for (const one of swordSurfaces) one.opacity = v; },
     fadeHammer(v) { head.opacity = v; handle.opacity = v; },
   };
