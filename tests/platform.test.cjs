@@ -16,6 +16,11 @@ const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQ
 
 const server = http.createServer((request, response) => {
   const name = new URL(request.url, 'http://x').pathname;
+  if (name === '/js/config.js') { // no accounts: everything stays in the browser
+    response.writeHead(200, { 'content-type': 'text/javascript' });
+    response.end("export const SUPABASE = { url: '', key: '' };");
+    return;
+  }
   const file = path.join(ROOT, name === '/' ? 'index.html' : name);
   fs.readFile(file, (error, body) => {
     response.writeHead(error ? 404 : 200, { 'content-type': TYPES[path.extname(file)] ?? 'text/plain' });

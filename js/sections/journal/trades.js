@@ -39,7 +39,7 @@ function createRow(record, { sessionsId, onRemove }) {
   const parts = Object.fromEntries(['number', 'instrument', 'direction', 'session', 'setup', 'r', 'pnl'].map((name) => [name, part(name)]));
   const holder = el('div', { class: 'trade-panel', id: `trade-panel-${++made}`, hidden: true });
   const toggle = el('button', {
-    type: 'button', class: 'trade-toggle', 'aria-expanded': 'false', 'aria-controls': holder.id,
+    type: 'button', class: 'trade-toggle', 'aria-expanded': 'false', 'aria-controls': holder.id, 'data-browse': true,
     onclick: () => setOpen(holder.hidden),
   });
   // On a phone the session and the setup share a line. The spaces are for screen readers.

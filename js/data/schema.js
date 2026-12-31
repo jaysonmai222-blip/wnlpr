@@ -35,6 +35,13 @@ export const MIGRATIONS = [
 
     db.createObjectStore('transactions', { keyPath: 'id' }).createIndex('date', 'date');
   },
+  // For accounts: js/account/sync.js. They stay empty while nobody is signed in.
+  (db) => {
+    db.createObjectStore('outbox', { keyPath: 'key' }); // [store, id] of what is still to be sent
+    db.createObjectStore('synced', { keyPath: 'key' }); // [store, id] -> the rev last seen
+    db.createObjectStore('waiting', { keyPath: 'id' }); // images whose bytes are still to come
+    db.createObjectStore('meta', { keyPath: 'key' });
+  },
 ];
 
 const SHORT = 200;

@@ -2,6 +2,8 @@
 // the name, the way back and the four sections along the top. It knows nothing of what a
 // section does; the contract is in docs/PLATFORM.md.
 
+import { accountLink } from './account/door.js';
+import { startGate } from './account/gate.js';
 import { ARROW, brandLetters, drawing } from './marks.js';
 import { TITLES, addressOf } from './router.js';
 import { el, errorState, loading, useStyles } from './ui.js';
@@ -33,7 +35,8 @@ export function createShell({ go }) {
   const header = el('header', { class: 'shell-header' },
     link('dashboard', { class: 'brand shell-brand', 'aria-label': 'AEVUM, back to the dashboard' }, brandLetters()),
     link('dashboard', { class: 'shell-back' }, drawing('shell-arrow', 'path', { d: ARROW }, '0 0 48 14'), 'Dashboard'),
-    el('nav', { class: 'shell-nav', 'aria-label': 'Sections' }, links));
+    el('nav', { class: 'shell-nav', 'aria-label': 'Sections' }, links), accountLink() ?? []);
+  startGate();
   const main = el('main', { class: 'shell-main', tabIndex: -1 });
   const sheet = el('div', { class: 'shell-sheet' }, header, main);
   const node = el('div', { class: 'shell', id: 'shell' }, sheet);

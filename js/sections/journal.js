@@ -50,7 +50,7 @@ export function createSection({ body, go, detail }) {
     const back = () => go('journal');
     try {
       const journal = await journals.byDate(date);
-      const blocks = journal && pageOf(journal, journal.page ? [] : await images.list({ journalId: journal.id, tradeId: null }));
+      const blocks = journal && pageOf(journal, journal.page ? [] : await images.list({ journalId: journal.id, tradeId: null, coming: true }));
       if (mine !== turn) return;
       view = journal
         ? createDay({ journal, blocks, back, onMove: follow, onRemoved: () => follow(), onLost: () => showDay(date, false) })

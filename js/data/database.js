@@ -2,8 +2,9 @@
 
 import { DataError } from './errors.js';
 import { MIGRATIONS } from './schema.js';
+import { account, databaseOf, isVisitor, onAccount } from './whose.js';
 
-const NAME = 'aevum';
+export const OUTBOX = 'outbox'; // what the account has not been told yet: { key: [store, id], mark }
 
 const unavailable = (cause) => new DataError('unavailable',
   'This browser is not letting Aevum keep records. Private windows and blocked site data can cause this.',
@@ -13,18 +14,20 @@ let opening = null;
 let asked = false;
 
 function connect() {
-  opening ??= open().catch((error) => {
-    opening = null;
-    throw error;
-  });
+  if (!opening) {
+    const mine = openDatabase(databaseOf(account), () => { if (opening === mine) opening = null; });
+    opening = mine;
+    mine.catch(() => { if (opening === mine) opening = null; });
+  }
   return opening;
 }
 
-function open() {
+/** onclose() is called when the connection ends without having been asked to. */
+export function openDatabase(name, onclose) {
   return new Promise((resolve, reject) => {
     let request;
     try {
-      request = indexedDB.open(NAME, MIGRATIONS.length);
+      request = indexedDB.open(name, MIGRATIONS.length);
     } catch (error) {
       reject(unavailable(error));
       return;
@@ -52,12 +55,11 @@ function open() {
         db.close();
         return;
       }
-      const forget = () => { opening = null; };
       db.onversionchange = () => { // a newer version in another tab is waiting for us
         db.close();
-        forget();
+        onclose?.();
       };
-      db.onclose = forget; // the browser cleared the site's data
+      db.onclose = () => onclose?.(); // the browser cleared the site's data
       resolve(db);
     };
   });
@@ -94,11 +96,15 @@ export function ask(request) {
 // Runs `work(store, changed)` in one transaction and resolves once it is really finished. Work may
 // await nothing but its own requests, or the transaction closes underneath it.
 async function run(mode, names, work) {
+  const who = account;
   let tx;
   try {
     tx = (await connect()).transaction(names, mode);
   } catch (error) {
     if (error?.name !== 'InvalidStateError') throw readable(error);
+    if (mode === 'readwrite' && account?.id !== who?.id) { // signed out or in meanwhile: this belongs elsewhere
+      throw new DataError('signed-out', 'Sign in to save your data.');
+    }
     opening = null; // the connection closed between two calls
     try {
       tx = (await connect()).transaction(names, mode);
@@ -134,8 +140,40 @@ async function run(mode, names, work) {
 }
 
 export const read = (names, work) => run('readonly', names, work);
-export const write = (names, work) => {
+
+// Signed in, every record written or deleted is noted in the same transaction, so that nothing can
+// be stored here and forgotten there.
+function noting(store) {
+  const seen = new Map();
+  const note = (name, key) => store(OUTBOX).put({ key: [name, key], mark: crypto.getRandomValues(new Uint32Array(2)).join() });
+  return (name) => {
+    if (!seen.has(name)) {
+      const real = store(name);
+      const idOf = (record) => record[real.keyPath];
+      seen.set(name, {
+        get: (key) => real.get(key),
+        getAll: (...range) => real.getAll(...range),
+        getKey: (key) => real.getKey(key),
+        index: (key) => real.index(key),
+        add: (record) => { note(name, idOf(record)); return real.add(record); },
+        put: (record) => { note(name, idOf(record)); return real.put(record); },
+        delete: (key) => { note(name, key); return real.delete(key); },
+      });
+    }
+    return seen.get(name);
+  };
+}
+
+export const write = async (names, work) => {
+  if (isVisitor()) throw new DataError('signed-out', 'Sign in to save your data.');
   askToStay();
+  if (!account) return run('readwrite', names, work);
+  return run('readwrite', [...names, OUTBOX], (store, changed) => work(noting(store), changed));
+};
+
+/** For what comes from the account, and must not be sent back to it. */
+export const writeQuietly = async (names, work) => {
+  if (!account) throw new DataError('signed-out', 'Sign in to save your data.');
   return run('readwrite', names, work);
 };
 
@@ -144,7 +182,7 @@ let channel;
 
 function openChannel() {
   if (channel === undefined) {
-    channel = globalThis.BroadcastChannel ? new BroadcastChannel(NAME) : null;
+    channel = globalThis.BroadcastChannel ? new BroadcastChannel(databaseOf(account)) : null;
     if (channel) channel.onmessage = ({ data }) => data.forEach(tell);
   }
   return channel;
@@ -172,3 +210,13 @@ export function subscribe(listener) {
   listeners.add(own);
   return () => listeners.delete(own);
 }
+
+// Someone signed in: from here on it is their database, and every page reads again.
+onAccount(() => {
+  opening?.then((db) => db.close(), () => {});
+  opening = null;
+  channel?.close();
+  channel = undefined;
+  if (listeners.size) openChannel();
+  for (const store of ['journals', 'trades', 'images', 'tags', 'transactions']) tell({ store, id: null });
+});

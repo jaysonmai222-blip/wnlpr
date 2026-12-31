@@ -5,6 +5,7 @@ import { formatDate } from '../../data/dates.js';
 import { editMoney, formatMoney, parseMoney } from '../../data/money.js';
 import { dayResult } from '../../data/results.js';
 import { images, journals, subscribe, trades } from '../../data/store.js';
+import { isVisitor } from '../../data/whose.js';
 import { ARROW, drawing } from '../../marks.js';
 import { button, confirm, el, field, input, notify, textarea } from '../../ui.js';
 import { createAutosave } from './autosave.js';
@@ -23,7 +24,7 @@ const PAUSE = 60; // ms; one change often comes as several
 let made = 0;
 
 function backLink(back) {
-  return el('button', { type: 'button', class: 'journal-back', onclick: back },
+  return el('button', { type: 'button', class: 'journal-back', 'data-browse': true, onclick: back },
     drawing('journal-arrow', 'path', { d: ARROW }, '0 0 48 14'), 'All journals');
 }
 
@@ -115,7 +116,14 @@ export function createDay({ journal: first, blocks, back, onMove, onRemoved, onL
     }
   }
 
-  const autosave = createAutosave({ save: (patch) => journals.update(id, patch), onState });
+  let seen = first.page; // the stored page that the sheet has taken in
+  const autosave = createAutosave({
+    async save(patch) {
+      await journals.update(id, patch, { seen });
+      if (patch.page) seen = patch.page; // more may have been stored: the sheet has not shown it yet
+    },
+    onState,
+  });
 
   // ---------- Fields ----------
 
@@ -172,7 +180,9 @@ export function createDay({ journal: first, blocks, back, onMove, onRemoved, onL
     value: blocks,
     onchange: (next, pause) => autosave.set('page', next, pause),
   });
-  held.push((record) => { if (record.page) page.set(record.page); });
+  held.push(async (record) => {
+    if (record.page && await page.set(record.page)) seen = record.page;
+  });
 
   // ---------- The date ----------
 
@@ -288,6 +298,7 @@ export function createDay({ journal: first, blocks, back, onMove, onRemoved, onL
   const stop = subscribe(({ store, id: which, journalId }) => {
     if ((store === 'journals' && (which === id || which === null))
       || (store === 'trades' && (journalId === id || which === null))) plan();
+    if (store === 'images' && (journalId === id || !journalId)) page.arrived().catch(() => {}); // tried again with the next
   });
 
   // ---------- Leaving and deleting ----------
@@ -310,6 +321,7 @@ export function createDay({ journal: first, blocks, back, onMove, onRemoved, onL
 
   /** Images taken off the page are kept until now, so that they could be put back. */
   async function tidy() {
+    if (isVisitor()) return; // who only looked, and may delete nothing
     const now = await journals.get(id);
     if (now?.page) await page.tidy(now.page);
   }

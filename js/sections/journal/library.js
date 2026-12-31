@@ -5,6 +5,7 @@ import { today } from '../../data/dates.js';
 import { formatMoney } from '../../data/money.js';
 import { summarise } from '../../data/results.js';
 import { exportAll, importAll, journals, subscribe } from '../../data/store.js';
+import { account, onAccount } from '../../data/whose.js';
 import { drawing } from '../../marks.js';
 import { button, el, errorState, notify } from '../../ui.js';
 import { openCreate } from './create.js';
@@ -22,7 +23,7 @@ function createCard({ id }, open) {
     .map((name) => part(name));
   let shown = null;
   let last = '';
-  const card = el('button', { type: 'button', class: 'journal-card', dataset: { id }, onclick: () => open(shown.date) },
+  const card = el('button', { type: 'button', class: 'journal-card', dataset: { id }, 'data-browse': true, onclick: () => open(shown.date) },
     el('span', { class: 'journal-card-date' }, weekday, day, month),
     el('span', { class: 'journal-card-result' }, status, pnl, trades, note));
 
@@ -71,9 +72,10 @@ export function createLibrary({ open }) {
     el('p', { class: 'ui-text' }, 'Nothing is written yet. Begin with today.'));
   const grid = el('ul', { class: 'journal-grid', role: 'list' }, el('li', { class: 'journal-cell' }, add));
   const trouble = el('div');
+  const backup = createBackup();
   const node = el('div', { class: 'journal-library' },
     el('header', { class: 'journal-head' }, el('h1', { class: 'journal-title' }, 'Journal'), totals),
-    trouble, grid, createBackup());
+    trouble, grid, backup.node);
   node.hidden = true; // until the first reading, so that the empty page is never shown by mistake
 
   function show(list) {
@@ -136,6 +138,7 @@ export function createLibrary({ open }) {
       gone = true;
       clearTimeout(timer);
       stop();
+      backup.destroy();
     },
   };
 }
@@ -180,7 +183,16 @@ function createBackup() {
     });
   });
 
-  return el('footer', { class: 'journal-backup' },
-    el('p', { class: 'journal-backup-text' }, 'Your records are kept only in this browser. Keep a copy somewhere safe.'),
-    el('div', { class: 'journal-backup-actions' }, keep, restore, file), outcome);
+  const text = el('p', { class: 'journal-backup-text' });
+  const say = () => {
+    text.textContent = account ? 'Your records are saved to your account. A copy of your own never hurts.'
+      : 'Your records are kept only in this browser. Keep a copy somewhere safe.';
+  };
+  say();
+
+  return {
+    node: el('footer', { class: 'journal-backup' }, text,
+      el('div', { class: 'journal-backup-actions' }, keep, restore, file), outcome),
+    destroy: onAccount(say),
+  };
 }

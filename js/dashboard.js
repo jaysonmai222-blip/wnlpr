@@ -1,6 +1,7 @@
 // The main screen: the name at the top left and four panels on the same sheet of paper.
 // It is built out of sight; reveal() brings it in once the descent has arrived.
 
+import { accountLink } from './account/door.js';
 import { ARROW, brandLetters, drawing } from './marks.js';
 
 export const SECTIONS = [
@@ -71,7 +72,7 @@ function createBrand() {
 export function createDashboard(root, { onpress, onnear } = {}) {
   const mist = el('div', 'dashboard-mist');
   mist.setAttribute('aria-hidden', 'true');
-  const header = el('header', 'dashboard-header', createBrand());
+  const header = el('header', 'dashboard-header', createBrand(), ...[accountLink()].filter(Boolean));
   // Each card arrives inside a panel, so arriving and hovering never share a transform.
   const panels = SECTIONS.map((section) => el('div', 'panel', createCard(section)));
   const cards = el('div', 'panels', ...panels);

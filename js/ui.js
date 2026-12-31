@@ -157,5 +157,5 @@ export function errorState(error, retry) {
   return el('div', { class: 'ui-state is-error', role: 'alert' },
     el('p', { class: 'ui-state-title' }, 'This could not be loaded.'),
     el('p', { class: 'ui-text' }, error?.message ?? 'Something went wrong.'),
-    retry && el('div', { class: 'ui-actions' }, button('Try again', retry)));
+    retry && el('div', { class: 'ui-actions' }, button('Try again', retry, { 'data-browse': true })));
 }

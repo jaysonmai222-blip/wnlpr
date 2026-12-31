@@ -117,7 +117,7 @@ function createDay(date, onclick) {
   const full = el('span', { class: 'calendar-full' });
   const short = el('span', { class: 'calendar-short' });
   const count = el('span', { class: 'calendar-count' });
-  const node = el('button', { type: 'button', class: 'calendar-day', tabIndex: -1, dataset: { date }, onclick },
+  const node = el('button', { type: 'button', class: 'calendar-day', tabIndex: -1, dataset: { date }, 'data-browse': true, onclick },
     number, el('span', { class: 'calendar-result' }, full, short), count);
   return {
     node,
@@ -182,6 +182,7 @@ export function createSection({ body, go, detail }) {
     const node = el('button', {
       type: 'button',
       class: `calendar-turn is-${name}`,
+      'data-browse': true,
       onclick: () => go('calendar', addMonths(month, step)),
     }, drawing('calendar-arrow', 'path', { d: ARROW }, '0 0 48 14'));
     return {
@@ -198,7 +199,7 @@ export function createSection({ body, go, detail }) {
   const toToday = button('Today', () => {
     wanted = now; // the button goes away, so the focus moves on to the day itself
     go('calendar');
-  }, { kind: 'quiet', class: 'ui-button is-quiet calendar-today' });
+  }, { kind: 'quiet', class: 'ui-button is-quiet calendar-today', 'data-browse': true });
 
   const monthly = createFigures(['pnl', 'rate', 'trades', 'winning', 'losing', 'neutral']);
   const weeks = el('tbody');
@@ -315,11 +316,12 @@ export function createSection({ body, go, detail }) {
       close();
       go('journal', date);
     }, { kind: 'solid' });
+    sheet.dataset.gated = ''; // visitors may ask about a day, not begin it
     sheet.append(
       el('p', { class: 'ui-text' }, date > now
         ? 'This day is still to come. Its journal can be prepared already.'
         : 'There is no journal for this day.'),
-      el('div', { class: 'ui-actions' }, create, button('Cancel', () => close())));
+      el('div', { class: 'ui-actions' }, create, button('Cancel', () => close(), { 'data-browse': true })));
     create.focus();
   }
 
@@ -334,7 +336,7 @@ export function createSection({ body, go, detail }) {
     choice = key;
     clearTimeout(typing);
     renderPeriod();
-  }, { kind: 'quiet', dataset: { period: key } }));
+  }, { kind: 'quiet', dataset: { period: key }, 'data-browse': true }));
 
   function byHand() {
     choice = null;

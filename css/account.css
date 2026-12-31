@@ -1,0 +1,50 @@
+/* The popup and the links in the headers: js/account/door.js. */
+
+.account-dialog.ui-dialog { width: min(100vw - 24px, 27rem); }
+.account-dialog .ui-dialog-title { font-size: 1.375rem; }
+.account-dialog :is(.account-ways, .account-form) { display: grid; gap: .9rem; }
+.account-dialog .account-form > .ui-button { margin-top: .35rem; }
+.account-dialog .ui-actions:not(:has(> :not([hidden]))) { display: none; }
+
+.account-turn { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .35em; margin: 0; color: var(--ink-soft); font: 400 .9375rem / 1.5 var(--serif); }
+.account-turns { display: grid; justify-items: start; }
+.account-dialog .ui-button.is-quiet { padding-inline: 0; }
+.account-email { margin: 0; overflow-wrap: anywhere; font: 400 1.125rem / 1.4 var(--serif); }
+.account-earlier { display: grid; justify-items: start; gap: .9rem; padding-top: 1.25rem; border-top: 1px solid var(--line-soft); }
+.account-earlier[hidden] { display: none; }
+
+/* Quiet, like the names of the sections; taller to press than it looks. */
+.account-link {
+  position: relative;
+  flex: none;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: var(--ink-soft, var(--ink));
+  font: 400 .9375rem / 1.2 var(--serif, "Kaisei Tokumin", Georgia, serif);
+  letter-spacing: .05em;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.account-link::after { content: ""; position: absolute; inset: 50% -8px auto; height: 44px; transform: translateY(-50%); }
+.account-link::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 1px;
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  transition: transform .5s var(--settle);
+}
+.account-link:focus-visible { outline: 2px solid var(--ink); outline-offset: 5px; }
+@media (hover: hover) {
+  .account-link:hover { color: var(--ink); }
+  .account-link:hover::before { transform: none; }
+}
+.dashboard-header .account-link { margin-left: auto; }
+/* The sections take a line of their own there; this stays beside the way back. */
+@media (max-width: 860px) { .shell-header .shell-nav { order: 1; } }
+@media (max-width: 600px) { .shell-header .account-link { font-size: .875rem; letter-spacing: .02em; } }
+@media (prefers-reduced-motion: reduce) { .account-link::before { transition: none; } }
