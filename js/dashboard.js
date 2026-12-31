@@ -28,7 +28,7 @@ export const SECTIONS = [
 const SETTLE = 'cubic-bezier(.22, .61, .36, 1)';
 const RISE = 14;
 const RISE_TIME = 950;
-const FIRST_CARD = 120;
+const FIRST_CARD = 350;
 const CARD_GAP = 110;
 const MIST_TIME = 1400;
 

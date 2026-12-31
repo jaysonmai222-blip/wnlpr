@@ -113,6 +113,7 @@ addEventListener('resize', () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
     if (needsRepaint()) safely(paint);
+    else screens.repainted(); // the descent is measured to the very height
   }, RESIZE_PAUSE);
 });
 
@@ -188,10 +189,11 @@ document.querySelector('.enter').addEventListener('touchstart', () => {}, { pass
 
 // Brings the sheets quickly to rest, and from here on ignores the window and the pointer.
 async function hold() {
+  clearTimeout(resizeTimer);
+  if (art && needsRepaint()) safely(paint); // pressed right after a turn of the phone
   for (const sheet of sheets) sheet.lag = 0.04;
   aimDrift(0);
   leaving = true;
-  clearTimeout(resizeTimer);
   if (driftFrame) await new Promise((resolve) => setTimeout(resolve, 240));
   cancelAnimationFrame(driftFrame);
   driftFrame = 0;

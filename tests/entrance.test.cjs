@@ -5,11 +5,13 @@ const assert = require('node:assert/strict');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const fs = require('node:fs');
 const http = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
 const ROOT = path.join(__dirname, '..');
-const AT_ONCE = 3; // painting is heavy; more pages side by side only slow each other down
+// Painting is heavy and the descent is timed, so one core is left free and three is the most.
+const AT_ONCE = Math.max(1, Math.min(3, os.availableParallelism() - 1));
 const TYPES = {
   '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2',
 };
@@ -297,12 +299,18 @@ for (const size of SIZES) {
 }
 
 (async () => {
+  // Words after the file name pick out the tests that contain all of them.
+  const words = process.argv.slice(2).join(' ').toLowerCase().split(/\s+/);
+  const queue = Object.entries(tests)
+    .filter(([name]) => words.every((word) => name.toLowerCase().includes(word)));
+  if (!queue.length) {
+    console.log('no test has that in its name');
+    process.exitCode = 1;
+    return;
+  }
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   address = `http://127.0.0.1:${server.address().port}/`;
   browser = await chromium.launch();
-  // Words after the file name pick out the tests that contain them.
-  const only = process.argv.slice(2).join(' ');
-  const queue = Object.entries(tests).filter(([name]) => name.includes(only));
   let failed = 0;
   await Promise.all(Array.from({ length: AT_ONCE }, async () => {
     while (queue.length) {

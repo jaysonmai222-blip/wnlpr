@@ -2,11 +2,12 @@
 // comes to rest on bare paper. One camera moves; every sheet has a distance from it, and
 // all growth, rise and parallax follow from that. Sheets are painted once, then only moved.
 
-import { paintFoot } from './art/tree.js';
+import { finish as runOut, paintFoot } from './art/tree.js';
 import { paintBranches, paintBands, scatterLeaves } from './art/passing.js';
 
 const DURATION = 3600;
 const REVEAL = 0.7; // from here on the painting gives way to the dashboard
+const TURN = 16; // ms of painting ahead of time before the page gets its turn
 
 // The whole journey: down in screen heights, forward in units of the tree's distance.
 const DOWN = 4.6;
@@ -46,6 +47,8 @@ function cameraAt(u) {
 export function createDescent({ scene, layout, sprites }) {
   const near = (id) => scene.querySelector(id);
   let sheets = null;
+  let work = null; // the painting under way
+  let ready = null; // the promise of it
   let holders = [];
   let whole = null; // the tree with its foot
   let size = null;
@@ -62,8 +65,49 @@ export function createDescent({ scene, layout, sprites }) {
     return holder;
   }
 
+  /**
+   * Paints the sheets a little at a time. Resolves once they are done, painted at once by
+   * play(), or no longer wanted; rejects if the painting fails.
+   */
   function prepare() {
+    ready ??= new Promise((resolve, reject) => {
+      if (sheets) return resolve();
+      const mine = work ??= paint();
+      const pixel = document.createElement('canvas');
+      pixel.width = pixel.height = 1;
+      const glance = pixel.getContext('2d');
+      const turn = () => {
+        if (work !== mine) return resolve();
+        try {
+          const until = performance.now() + TURN;
+          do {
+            const { done, value } = mine.next();
+            if (done) {
+              work = null;
+              return resolve();
+            }
+            if (value) glance.drawImage(value, 0, 0, 1, 1, 0, 0, 1, 1); // has its ink laid down now
+          } while (performance.now() < until);
+        } catch (error) {
+          work = ready = null;
+          return reject(error);
+        }
+        setTimeout(turn);
+      };
+      turn();
+    });
+    return ready;
+  }
+
+  /** Does whatever painting is still to be done, now. */
+  function complete() {
     if (sheets) return;
+    const rest = work ?? paint();
+    work = null;
+    runOut(rest);
+  }
+
+  function* paint() {
     const w = scene.clientWidth;
     const h = scene.clientHeight;
     size = { w, h };
@@ -72,10 +116,12 @@ export function createDescent({ scene, layout, sprites }) {
     const stretch = h / layout.h;
     const view = { ...layout, w, h };
 
-    const foot = paintFoot(layout);
-    const bands = paintBands(view);
-    const branches = paintBranches(view, sprites);
-    const leaves = scatterLeaves(view);
+    const foot = yield* paintFoot(layout);
+    const joined = joinTree(foot);
+    yield joined;
+    const bands = yield* paintBands(view);
+    const branches = yield* paintBranches(view, sprites);
+    const leaves = yield* scatterLeaves(view);
 
     const behind = hold(near('#back'));
     const above = hold(null);
@@ -90,7 +136,7 @@ export function createDescent({ scene, layout, sprites }) {
     const page = { at: 0, x: 0, y: 0, w: layout.w, h };
     const wood = [...bands.slice(0, 2), ...branches.filter((part) => !part.close), bands[3]].sort(byDistance).map((part) => add(behind, part));
     const tree = add(behind, {
-      canvas: joinTree(foot), at: 0, d: TREE, x: -slack, y: 0, w: layout.w, h: h + foot.h * stretch,
+      canvas: joined, at: 0, d: TREE, x: -slack, y: 0, w: layout.w, h: h + foot.h * stretch,
     });
     const veil = add(above, bands[2]);
     const flying = [...leaves, ...branches.filter((part) => part.close)].sort(byDistance).map((leaf) => add(above, leaf));
@@ -176,7 +222,7 @@ export function createDescent({ scene, layout, sprites }) {
   }
 
   function seek(ms) {
-    prepare();
+    complete();
     show();
     const u = clamp(ms / DURATION);
     const camera = cameraAt(u);
@@ -255,7 +301,8 @@ export function createDescent({ scene, layout, sprites }) {
     for (const holder of holders) holder.remove();
     if (shown) bare(scene);
     scene.classList.remove('is-descending');
-    sheets = whole = null;
+    if (!sheets && whole) whole.width = 0;
+    sheets = whole = work = ready = null; // without its work, a painting under way stops
     holders = [];
     shown = false;
   }

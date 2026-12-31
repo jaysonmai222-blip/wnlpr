@@ -5,6 +5,7 @@
 const ARRIVAL = 2600; // the entrance has settled by now, so heavy work cannot make it stutter
 const FADE = 350; // the plain cross-fade, when the descent is unwanted or unavailable
 const GRACE = 1500; // how far past its own length the descent may run before it is cut short
+const BOARD_LIMIT = 8000; // how long a press waits for a dashboard still loading
 const REVEAL_LIMIT = 4000; // nor may a stalled reveal keep the dashboard out of reach
 
 const root = document.documentElement;
@@ -48,12 +49,6 @@ export function createScreens({ scene, landing }) {
   function makeDescent({ createDescent }) {
     if (descent) return;
     descent = createDescent({ scene, ...landing.art() });
-    try {
-      descent.prepare();
-    } catch (error) {
-      dropDescent();
-      throw error;
-    }
   }
 
   /** Paints the descent ahead of time, once the page is quiet. */
@@ -70,7 +65,15 @@ export function createScreens({ scene, landing }) {
     });
     try {
       const module = await descentModule;
-      if (called()) makeDescent(module);
+      if (!called()) return;
+      makeDescent(module);
+      const mine = descent;
+      try {
+        await mine.prepare(); // a little at a time; play() finishes it if need be
+      } catch (error) {
+        if (descent === mine) dropDescent();
+        throw error;
+      }
     } catch (error) {
       note('the descent could not be prepared.', error);
     }
@@ -135,7 +138,7 @@ export function createScreens({ scene, landing }) {
   async function enter() {
     if (root.dataset.screen !== 'entrance') return;
     root.dataset.screen = 'descending';
-    if (!(await dashboard)) { // nowhere to go: better the entrance than bare paper
+    if (!(await Promise.race([dashboard, wait(BOARD_LIMIT)]))) { // nowhere to go: better the entrance than bare paper
       root.dataset.screen = 'entrance';
       return;
     }
