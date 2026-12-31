@@ -115,5 +115,7 @@ export function createAutosave({ save, onState = () => {} }) {
     removeEventListener('pagehide', flush);
   }
 
-  return { bind, set, flush, destroy, get invalid() { return wrong.size > 0; } };
+  return { bind, set, flush, destroy, get invalid() { return wrong.size > 0; },
+    /** Something typed here is not in the store yet. */
+    get pending() { return wrong.size > 0 || running !== null || !isEmpty(); } };
 }

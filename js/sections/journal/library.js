@@ -66,7 +66,7 @@ export function createLibrary({ open }) {
   const totals = el('p', { class: 'journal-totals' }, total, realized);
   const add = el('button', { type: 'button', class: 'journal-card journal-add', onclick: () => openCreate({ open }) },
     drawing('journal-plus', 'path', { d: PLUS }, '0 0 40 40'),
-    el('span', { class: 'journal-add-label' }, 'Add new journal'));
+    el('span', { class: 'journal-add-label' }, 'ADD NEW JOURNAL'));
   const empty = el('li', { class: 'journal-empty' },
     el('p', { class: 'ui-text' }, 'Nothing is written yet. Begin with today.'));
   const grid = el('ul', { class: 'journal-grid', role: 'list' }, el('li', { class: 'journal-cell' }, add));

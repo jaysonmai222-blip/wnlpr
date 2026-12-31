@@ -293,14 +293,14 @@ export function createDay({ journal: first, back, onMove, onRemoved, onLost }) {
   // A page that is closed or reloaded has no time left to store anything, so the browser asks
   // first. Only while something is on its way, which is hardly ever.
   const unload = (event) => {
-    if (state === 'saved' && !autosave.invalid) return;
+    if (state === 'saved' && !autosave.pending && !deals.pending()) return;
     event.preventDefault();
     flush();
   };
   addEventListener('beforeunload', unload);
 
   async function flush() {
-    const stored = await Promise.all([autosave.flush(), deals.flush()]);
+    const stored = await Promise.all([autosave.flush(), deals.flush(), gallery.idle()]);
     return stored.every((each) => each !== false);
   }
 

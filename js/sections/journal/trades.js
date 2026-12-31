@@ -215,6 +215,7 @@ function createRow(record, { sessionsId, onRemove }) {
         if (!tagsWaiting) picker.set(known.tags);
         suggest();
       },
+      pending: () => form.pending,
       async flush() {
         const [stored] = await Promise.all([form.flush(), gallery.idle()]);
         return stored;
@@ -257,6 +258,7 @@ function createRow(record, { sessionsId, onRemove }) {
       setOpen(true);
       panel.focus();
     },
+    pending: () => panel?.pending() ?? false,
     flush: async () => panel?.flush() ?? true,
     /** removed: the trade no longer exists, so what is still waiting has nowhere to go. */
     destroy({ removed = false } = {}) {
@@ -367,6 +369,8 @@ export function createTrades({ journalId, onCount = () => {} }) {
 
   return {
     node,
+    /** Whether anything typed in an open trade is not stored yet. */
+    pending: () => [...rows.values()].some((row) => row.pending()),
     flush: async () => (await Promise.all([...rows.values()].map((row) => row.flush()))).every(Boolean),
     destroy() {
       gone = true;

@@ -96,7 +96,7 @@ const tests = {
     await page.getByText('Nothing is written yet').waitFor();
     assert.equal(await page.getByRole('heading', { level: 1 }).textContent(), 'Journal');
     await page.getByText('No results recorded').waitFor();
-    await card(page, 'Add new journal').click();
+    await card(page, 'ADD NEW JOURNAL').click();
     const dialog = page.getByRole('dialog', { name: 'New journal' });
     const today = await page.evaluate(async () => (await import('/js/data/dates.js')).today());
     assert.equal(await dialog.getByLabel('Date').inputValue(), today);
@@ -117,7 +117,7 @@ const tests = {
 
   async 'a day that is taken is opened, never made twice'() {
     const page = await open('#journal', { days: [{ date: '2026-12-10' }] });
-    await card(page, 'Add new journal').click();
+    await card(page, 'ADD NEW JOURNAL').click();
     await page.getByRole('dialog').getByLabel('Date').fill('2026-12-10');
     await page.getByText('Dec 10, 2026 already has a journal').waitFor();
     await page.getByRole('button', { name: 'Open journal' }).click();
@@ -126,7 +126,7 @@ const tests = {
     // Two quick presses are one journal as well.
     await page.goBack();
     await wall(page);
-    await card(page, 'Add new journal').click();
+    await card(page, 'ADD NEW JOURNAL').click();
     await page.getByRole('dialog').getByLabel('Date').fill('2026-12-11');
     await page.getByRole('button', { name: 'Create journal' }).evaluate((node) => { node.click(); node.click(); });
     await dayShown(page, 'Friday, December 11, 2026');
@@ -167,7 +167,7 @@ const tests = {
       assert.ok(cells.every(([, a, b]) => Math.abs(a - w) <= 1 && Math.abs(b - h) <= 1), `one size at ${width}`);
       assert.ok(h / w > 1.25 && h / w < 1.6, `upright at ${width}: ${w} by ${h}`);
     }
-    assert.equal(await page.$eval('.journal-grid > :first-child', (node) => node.textContent), 'Add new journal');
+    assert.equal(await page.$eval('.journal-grid > :first-child', (node) => node.textContent), 'ADD NEW JOURNAL');
   },
 
   async 'what is written is there after a reload'() {
