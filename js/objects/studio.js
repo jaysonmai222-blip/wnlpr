@@ -20,7 +20,7 @@ export const PALETTE = {
   iron: '#2b2926',
 };
 
-export function createStudio({ alpha = true } = {}) {
+export function createStudio({ alpha = true, shadow = 2048 } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha, powerPreference: 'high-performance' });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.NoToneMapping; // so that paper stays the colour of the page
@@ -35,7 +35,7 @@ export function createStudio({ alpha = true } = {}) {
   const key = new THREE.DirectionalLight('#fff3df', 2.3);
   key.position.set(-2.4, 3.6, 5);
   key.castShadow = true;
-  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.mapSize.set(shadow, shadow);
   Object.assign(key.shadow.camera, {
     left: -SHADOW_REACH, right: SHADOW_REACH, top: SHADOW_REACH, bottom: -SHADOW_REACH, near: 0.5, far: 14,
   });
@@ -45,7 +45,7 @@ export function createStudio({ alpha = true } = {}) {
   scene.add(key, key.target, fill);
 
   scene.environment = reflections(renderer);
-  scene.environmentIntensity = 0.55;
+  scene.environmentIntensity = 0.5;
 
   /** How far off the camera stands for one world unit to cover `unit` CSS px at z = 0. */
   const distanceFor = (height, unit) => height / unit / (2 * Math.tan((FOV * Math.PI) / 360));
@@ -67,7 +67,8 @@ export function createStudio({ alpha = true } = {}) {
   return { THREE, renderer, scene, camera, key, distanceFor, resize, dispose };
 }
 
-// A dim warm room with paper windows: just enough for metal and leather to catch light on.
+// A dim warm room with paper windows: just enough for metal and leather to have some form.
+// The windows are little brighter than the walls and much blurred, so nothing glints.
 function reflections(renderer) {
   const room = new THREE.Scene();
   const box = new THREE.BoxGeometry();
@@ -80,12 +81,12 @@ function reflections(renderer) {
     mesh.scale.set(w, h, d);
     room.add(mesh);
   };
-  pane(-4.6, 1.5, 1, 0.2, 4, 5, 5);
-  pane(1.5, 4.7, 2, 5, 0.2, 2.5, 4);
-  pane(4.7, 0, 3, 0.2, 5, 1, 2);
+  pane(-4.6, 1.5, 1, 0.2, 4, 5, 2.6);
+  pane(1.5, 4.7, 2, 5, 0.2, 2.5, 2.2);
+  pane(4.7, 0, 3, 0.2, 5, 1, 1.4);
   pane(0, -4.8, 0, 9, 0.2, 9, 0.9);
   const maker = new THREE.PMREMGenerator(renderer);
-  const { texture } = maker.fromScene(room, 0.03);
+  const { texture } = maker.fromScene(room, 0.08);
   maker.dispose();
   room.traverse((node) => node.material?.dispose());
   box.dispose();

@@ -1,0 +1,84 @@
+// Calendar days as text, 'YYYY-MM-DD', and months as 'YYYY-MM'. The arithmetic is done on the
+// numbers themselves: a Date would bring a time zone with it, and with that the day before.
+
+import { DataError } from './errors.js';
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+  'September', 'October', 'November', 'December'];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const SHIFT = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]; // Sakamoto's month table
+
+const text = (y, m, d) => [String(y).padStart(4, '0'), String(m).padStart(2, '0'),
+  ...(d ? [String(d).padStart(2, '0')] : [])].join('-');
+const isLeap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+const daysIn = (y, m) => (m === 2 ? 28 + isLeap(y) : 30 + ((m + (m > 7)) % 2));
+
+function weekday(y, m, d) {
+  const year = m < 3 ? y - 1 : y;
+  return (year + Math.floor(year / 4) - Math.floor(year / 100) + Math.floor(year / 400)
+    + SHIFT[m - 1] + d) % 7;
+}
+
+// The visitor's own day, by their own clock.
+export function today(now = new Date()) {
+  return text(now.getFullYear(), now.getMonth() + 1, now.getDate());
+}
+
+export function isMonth(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}$/.test(value)) return false;
+  const [y, m] = value.split('-').map(Number);
+  return y >= 1 && m >= 1 && m <= 12;
+}
+
+export function isDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  if (!isMonth(value.slice(0, 7))) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  return d >= 1 && d <= daysIn(y, m);
+}
+
+function monthOf(value) {
+  if (!isMonth(value)) throw new DataError('invalid', 'That is not a month.', { field: 'month' });
+  return value.split('-').map(Number);
+}
+
+export function addMonths(month, n) {
+  const [y, m] = monthOf(month);
+  const count = y * 12 + m - 1 + n;
+  return text(Math.floor(count / 12), (count % 12) + 1);
+}
+
+// Only the weeks the month touches: four to six of them.
+export function monthGrid(month) {
+  const [y, m] = monthOf(month);
+  const lead = weekday(y, m, 1);
+  const length = daysIn(y, m);
+  const before = addMonths(month, -1).split('-').map(Number);
+  const after = addMonths(month, 1).split('-').map(Number);
+  const weeks = [];
+  for (let day = 1 - lead; day <= length; day += 7) {
+    weeks.push(Array.from({ length: 7 }, (_, i) => {
+      const d = day + i;
+      if (d < 1) return { date: text(...before, daysIn(...before) + d), inMonth: false };
+      if (d > length) return { date: text(...after, d - length), inMonth: false };
+      return { date: text(y, m, d), inMonth: true };
+    }));
+  }
+  return weeks;
+}
+
+// 'month' also takes a full date. Anything that is not a date gives an empty string.
+export function formatDate(date, style = 'medium') {
+  if (style === 'month') {
+    const month = isDate(date) ? date.slice(0, 7) : date;
+    if (!isMonth(month)) return '';
+    const [y, m] = month.split('-').map(Number);
+    return `${MONTHS[m - 1]} ${y}`;
+  }
+  if (!isDate(date)) return '';
+  const [y, m, d] = date.split('-').map(Number);
+  const day = WEEKDAYS[weekday(y, m, d)];
+  if (style === 'weekday') return day.slice(0, 3);
+  if (style === 'long') return `${day}, ${MONTHS[m - 1]} ${d}, ${y}`;
+  return `${MONTHS[m - 1].slice(0, 3)} ${d}, ${y}`;
+}

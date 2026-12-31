@@ -62,6 +62,10 @@ async function open({ size = [1440, 900], descent = COUNTED, wait = 'painted', .
   await page.route(/\/js\/descent\.js$/, (route) => (descent === null
     ? route.abort()
     : route.fulfill({ contentType: 'text/javascript', body: descent })));
+  // What lies behind the cards is fetched ahead, and has a test of its own.
+  await page.route(/\/js\/sections\//, (route) => route.fulfill({
+    contentType: 'text/javascript', body: 'export const createSection = () => ({ destroy() {} });',
+  }));
   await page.goto(address, { waitUntil: wait === 'commit' ? 'commit' : 'load' });
   if (wait === 'painted') await page.waitForSelector('.scene.is-painted');
   return page;

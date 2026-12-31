@@ -233,6 +233,17 @@
 .card:active .card-line rect { stroke-dashoffset: 0; opacity: .8; transition-duration: .32s, .1s; }
 .card:active .card-arrow { color: var(--crimson-deep); opacity: 1; }
 
+/* Chosen: it keeps the look of being pressed until its page comes, js/voyage.js or a fade. */
+.card.is-chosen .card-face { background-color: rgb(255 253 246 / .55); }
+.card.is-chosen .card-line rect { stroke-dashoffset: 0; opacity: .8; }
+.card.is-chosen .card-arrow { color: var(--crimson-deep); clip-path: inset(-2px -2px -2px 0); transform: none; opacity: 1; }
+
+/* What lies behind it is still loading: the arrow breathes. */
+@media (prefers-reduced-motion: no-preference) {
+  .card[aria-busy="true"] .card-arrow { animation: card-wait 1.8s .4s ease-in-out infinite; }
+  @keyframes card-wait { 50% { opacity: .3; } }
+}
+
 /* ---------- Smaller screens ---------- */
 
 /* Phones held upright: one column, all four in view. */

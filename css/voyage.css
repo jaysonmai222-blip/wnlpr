@@ -1,0 +1,18 @@
+/* The way from a card to its page: js/voyage.js. */
+
+/* The same box as the dashboard, so that the plane of the cards maps onto it exactly. */
+.voyage {
+  position: fixed;
+  inset: 0 0 auto;
+  width: 100%;
+  height: calc(100 * var(--vh));
+  pointer-events: none;
+}
+
+/* The inside of an open card: the paper's own shade, a little deeper towards the edges. */
+.voyage-shade {
+  position: absolute;
+  inset: 0;
+  background: rgb(120 88 54 / .13);
+  box-shadow: inset 0 10px 26px -8px rgb(92 58 30 / .34), inset 0 0 22px rgb(92 58 30 / .14);
+}

@@ -6,6 +6,7 @@ import { paintTree } from './art/tree.js';
 import { createLeafSprites } from './art/leaf.js';
 import { createMotion } from './motion.js';
 import { createScreens } from './screens.js';
+import { parseAddress } from './router.js';
 
 // Phone browser bars change the height by less than this as they come and go.
 const BAR_HEIGHT = 130;
@@ -203,6 +204,7 @@ async function hold() {
 // The entrance is over: stop the leaves and give the canvases' memory back.
 function close() {
   leaving = true;
+  clearTimeout(resizeTimer);
   art = null;
   sprites = null;
   try {
@@ -212,10 +214,12 @@ function close() {
   }
 }
 
-// Let the name appear first; painting the tree takes a moment.
-const painted = new Promise((resolve) => {
+// Let the name appear first; painting the tree takes a moment. Opened at a section's own
+// address there is no entrance, and nothing to paint.
+const direct = parseAddress(location.hash).section !== 'dashboard';
+const painted = direct ? Promise.resolve() : new Promise((resolve) => {
   requestAnimationFrame(() => setTimeout(() => {
-    safely(paint);
+    if (!leaving) safely(paint);
     resolve();
   }));
 });

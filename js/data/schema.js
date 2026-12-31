@@ -1,0 +1,214 @@
+// What a record may hold, and how the database came to its present shape.
+
+import { DataError } from './errors.js';
+import { isDate } from './dates.js';
+import { MONEY_LIMIT } from './money.js';
+
+export const EXPENSE_CATEGORIES = ['Prop firm purchases', 'Activations', 'Resets', 'Subscriptions',
+  'Trading software', 'Data feeds', 'Equipment', 'Other'];
+export const INCOME_CATEGORIES = ['Prop firm payouts', 'Trading income', 'Refunds', 'Other'];
+export const IMAGE_KINDS = [['premarket', 'Premarket'], ['scenario', 'Scenario'], ['entry', 'Entry'],
+  ['management', 'Management'], ['exit', 'Exit'], ['post-trade', 'Post-trade']];
+
+const DEFAULT_TAGS = ['MMXM', 'PO3', 'AMD', 'OTE', 'SMT', 'CISD', 'IFVG', 'Order block',
+  'Rejection block', 'BPR', 'NWOG', 'NDOG', 'Liquidity sweep', 'Judas swing', 'Quarterly theory',
+  'Fractal time'];
+
+// The database's version is the length of this list. Add steps at the end; never change one that
+// has shipped, because browsers out there have already taken it.
+export const MIGRATIONS = [
+  (db) => {
+    db.createObjectStore('journals', { keyPath: 'id' }).createIndex('date', 'date', { unique: true });
+
+    // 'place' finds the last position in a journal without reading any record.
+    const trades = db.createObjectStore('trades', { keyPath: 'id' });
+    trades.createIndex('journalId', 'journalId');
+    trades.createIndex('place', ['journalId', 'order']);
+
+    const images = db.createObjectStore('images', { keyPath: 'id' });
+    images.createIndex('journalId', 'journalId');
+    images.createIndex('tradeId', 'tradeId');
+    images.createIndex('place', ['journalId', 'order']);
+
+    const tags = db.createObjectStore('tags', { keyPath: 'key' });
+    for (const name of DEFAULT_TAGS) tags.add({ key: tagKey(name), name });
+
+    db.createObjectStore('transactions', { keyPath: 'id' }).createIndex('date', 'date');
+  },
+];
+
+const SHORT = 200;
+const LONG = 20000;
+const MOST = 100; // entries in a list
+
+const LABELS = { pnlCents: 'P&L', amountCents: 'amount', r: 'R', tradeId: 'trade' };
+
+export function invalid(field, message) {
+  return new DataError('invalid', message, { field });
+}
+
+function named(field) {
+  const key = field.split('.').at(-1);
+  const label = LABELS[key] ?? key.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`);
+  return label[0].toUpperCase() + label.slice(1);
+}
+
+const field = (blank, clean) => ({ blank: () => structuredClone(blank), clean });
+
+const text = (most) => field('', (value, name) => {
+  if (value === null) return '';
+  if (typeof value !== 'string') throw invalid(name, `${named(name)} must be text.`);
+  if (value.length > most) {
+    throw invalid(name, `${named(name)} is too long: ${most.toLocaleString('en-US')} characters at most.`);
+  }
+  return value;
+});
+
+const words = field([], (value, name) => {
+  if (!Array.isArray(value)) throw invalid(name, `${named(name)} must be a list.`);
+  if (value.length > MOST) throw invalid(name, `${named(name)}: ${MOST} at most.`);
+  const kept = new Map();
+  for (const entry of value) {
+    if (typeof entry !== 'string') throw invalid(name, `${named(name)} must be a list of words.`);
+    const word = short.clean(entry, name).trim();
+    if (word && !kept.has(tagKey(word))) kept.set(tagKey(word), word);
+  }
+  return [...kept.values()];
+});
+
+const decimal = (signed) => field('', (value, name) => {
+  if (value === null) return '';
+  if (typeof value !== 'string') throw invalid(name, `${named(name)} must be text.`);
+  const typed = value.trim().replace(/^−/, '-');
+  if (!typed) return '';
+  const plain = /^-?(\d+|\d{1,3}(,\d{3})+)?(\.\d*)?$/.test(typed) && /\d/.test(typed);
+  if (!plain || typed.length > 40 || (!signed && typed[0] === '-')) {
+    throw invalid(name, `${named(name)} must be a plain number${signed ? '' : ', without a sign'}.`);
+  }
+  return typed.replaceAll(',', '');
+});
+
+const money = field(null, (value, name) => {
+  if (value === null) return null;
+  if (!Number.isSafeInteger(value)) throw invalid(name, `${named(name)} must be an amount of money.`);
+  if (Math.abs(value) > MONEY_LIMIT) throw invalid(name, `${named(name)} is too large.`);
+  return value || 0; // never minus zero
+});
+
+const amount = field(null, (value, name) => {
+  if (!(money.clean(value, name) > 0)) throw invalid(name, 'The amount must be above zero.');
+  return value;
+});
+
+const day = field(null, (value, name) => {
+  if (!isDate(value)) throw invalid(name, 'That is not a day in the calendar.');
+  return value;
+});
+
+const place = field(0, (value, name) => {
+  if (!Number.isSafeInteger(value) || value < 0) throw invalid(name, 'The order must be a whole number.');
+  return value;
+});
+
+const oneOf = (choices, blank = null) => field(blank, (value, name) => {
+  if (!choices.includes(value)) throw invalid(name, `Choose one of the listed options for ${named(name).toLowerCase()}.`);
+  return value;
+});
+
+const group = (fields) => ({
+  fields, blank: () => blank(fields), clean: (value, name) => clean(fields, value, `${name}.`),
+});
+
+const short = text(SHORT);
+const long = text(LONG);
+const all = (names, kind) => Object.fromEntries(names.map((name) => [name, kind]));
+
+export const JOURNAL = {
+  date: day,
+  pnlCents: money,
+  sessions: words,
+  instruments: words,
+  notes: long,
+  tags: words,
+  premarket: group(all(['bias', 'bullish', 'bearish', 'draw', 'delivery', 'levels'], long)),
+  actual: group(all(['happened', 'playedOut', 'targets', 'differences'], long)),
+  ...all(['hypothetical', 'missed', 'violations'], long),
+};
+
+export const TRADE = {
+  order: place,
+  instrument: short,
+  direction: oneOf(['long', 'short', ''], ''),
+  ...all(['entry', 'stop', 'target', 'exit', 'size'], decimal(false)),
+  pnlCents: money,
+  r: decimal(true),
+  session: short,
+  ...all(['setup', 'trigger', 'confluences', 'management', 'quality', 'mistakes', 'notes'], long),
+  tags: words,
+  hypothetical: long,
+};
+
+export const IMAGE = {
+  kind: oneOf(IMAGE_KINDS.map(([value]) => value)),
+  caption: short,
+};
+
+export const TRANSACTION = {
+  type: oneOf(['expense', 'income']),
+  description: short,
+  amountCents: amount,
+  date: day,
+  category: short,
+  notes: long,
+};
+
+export function tagKey(name) {
+  return name.normalize('NFC').trim().toLowerCase();
+}
+
+export function cleanTag(name) {
+  const tag = typeof name === 'string' ? short.clean(name, 'name').trim() : '';
+  if (!tag) throw invalid('name', 'Give the tag a name.');
+  return tag;
+}
+
+function blank(fields) {
+  return Object.fromEntries(Object.entries(fields).map(([key, kind]) => [key, kind.blank()]));
+}
+
+// The part of a record that was given, checked. Keys left undefined are as good as absent.
+export function clean(fields, given, path = '') {
+  if (given === null || typeof given !== 'object' || Array.isArray(given)) {
+    throw invalid(path.slice(0, -1) || null, 'Expected a set of fields.');
+  }
+  const out = {};
+  for (const key of Object.keys(given)) {
+    if (given[key] === undefined) continue;
+    if (!Object.hasOwn(fields, key)) throw invalid(path + key, `“${path + key}” cannot be set here.`);
+    out[key] = fields[key].clean(given[key], path + key);
+  }
+  return out;
+}
+
+// A patch laid over a record; groups such as premarket merge by key.
+export function merge(fields, record, patch) {
+  const next = { ...record };
+  for (const [key, value] of Object.entries(patch)) {
+    next[key] = fields[key].fields ? { ...record[key], ...value } : value;
+  }
+  return next;
+}
+
+// A whole record out of the fields given: the rest blank, and those without a blank insisted on.
+export function complete(fields, given, required = []) {
+  const patch = clean(fields, given);
+  for (const key of required) if (!Object.hasOwn(patch, key)) fields[key].clean(null, key);
+  return merge(fields, blank(fields), patch);
+}
+
+export function checkCategory({ type, category }) {
+  const choices = type === 'expense' ? EXPENSE_CATEGORIES : INCOME_CATEGORIES;
+  if (!choices.includes(category)) {
+    throw invalid('category', `Choose a category for ${type === 'expense' ? 'an expense' : 'income'}.`);
+  }
+}

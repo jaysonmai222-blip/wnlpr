@@ -1,6 +1,8 @@
 // The main screen: the name at the top left and four panels on the same sheet of paper.
 // It is built out of sight; reveal() brings it in once the descent has arrived.
 
+import { ARROW, brandLetters, drawing } from './marks.js';
+
 export const SECTIONS = [
   {
     id: 'journal',
@@ -32,28 +34,11 @@ const FIRST_CARD = 350;
 const CARD_GAP = 110;
 const MIST_TIME = 1400;
 
-const SVG = 'http://www.w3.org/2000/svg';
-
-// One dry stroke with a flick at its end, thicker where the brush lands.
-const ARROW = 'M0 6.1C9 5 25 5.6 41 6.2 38 4.7 35.6 2.9 33.8.6 37.6 3.3 42 5.5 48 6.6'
-  + ' 42.3 7.9 37.9 10.2 34.2 13.4 35.7 10.9 38 8.9 40.7 7.5 25 7.3 9.5 7.7.3 7.5-.2 7.1-.2 6.5 0 6.1Z';
-
 function el(tag, className, ...children) {
   const node = document.createElement(tag);
   node.className = className;
   node.append(...children);
   return node;
-}
-
-function drawing(className, shape, attributes, viewBox) {
-  const svg = document.createElementNS(SVG, 'svg');
-  svg.setAttribute('class', className);
-  svg.setAttribute('aria-hidden', 'true');
-  if (viewBox) svg.setAttribute('viewBox', viewBox);
-  const node = document.createElementNS(SVG, shape);
-  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
-  svg.append(node);
-  return svg;
 }
 
 // The face is a layer of its own: the paper grows and lifts while the words stay still
@@ -73,15 +58,17 @@ function createCard({ id, title, description }) {
   return card;
 }
 
-// Letters are separate so they can be spaced by eye, as in the large name.
 function createBrand() {
-  const letters = [...'AEVUM'].map((letter) => el('span', 'brand-letter', letter));
-  const brand = el('h1', 'brand', ...letters);
+  const brand = el('h1', 'brand', ...brandLetters());
   brand.setAttribute('aria-label', 'AEVUM');
   return brand;
 }
 
-export function createDashboard(root) {
+/**
+ * onpress(id, card) is called when a card is pressed; onnear(id) when one is likely to be,
+ * so that what lies behind it can be made ready.
+ */
+export function createDashboard(root, { onpress, onnear } = {}) {
   const mist = el('div', 'dashboard-mist');
   mist.setAttribute('aria-hidden', 'true');
   const header = el('header', 'dashboard-header', createBrand());
@@ -94,6 +81,19 @@ export function createDashboard(root) {
 
   // iPhones show the pressed state only when something listens for touches.
   cards.addEventListener('touchstart', () => {}, { passive: true });
+
+  const cardOf = (event) => event.target.closest?.('.card');
+  cards.addEventListener('click', (event) => {
+    const card = cardOf(event);
+    if (card) onpress?.(card.dataset.section, card);
+  });
+  for (const card of cards.querySelectorAll('.card')) {
+    card.addEventListener('pointerenter', () => onnear?.(card.dataset.section));
+    card.addEventListener('focus', (event) => {
+      // Tabbing along the cards, not being handed the focus on the way back.
+      if (root.contains(event.relatedTarget)) onnear?.(card.dataset.section);
+    });
+  }
 
   let animations = [];
   let settled = null;
@@ -121,5 +121,5 @@ export function createDashboard(root) {
     return settled;
   }
 
-  return { reveal };
+  return { reveal, card: (id) => cards.querySelector(`[data-section="${id}"]`) };
 }

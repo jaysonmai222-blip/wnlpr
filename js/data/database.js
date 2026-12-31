@@ -1,0 +1,174 @@
+// The connection to IndexedDB, transactions, and word of changes to this tab and the others.
+
+import { DataError } from './errors.js';
+import { MIGRATIONS } from './schema.js';
+
+const NAME = 'aevum';
+
+const unavailable = (cause) => new DataError('unavailable',
+  'This browser is not letting Aevum keep records. Private windows and blocked site data can cause this.',
+  { cause });
+
+let opening = null;
+let asked = false;
+
+function connect() {
+  opening ??= open().catch((error) => {
+    opening = null;
+    throw error;
+  });
+  return opening;
+}
+
+function open() {
+  return new Promise((resolve, reject) => {
+    let request;
+    try {
+      request = indexedDB.open(NAME, MIGRATIONS.length);
+    } catch (error) {
+      reject(unavailable(error));
+      return;
+    }
+    let late = false;
+    request.onupgradeneeded = ({ oldVersion }) => {
+      for (const step of MIGRATIONS.slice(oldVersion)) step(request.result, request.transaction);
+    };
+    request.onblocked = () => {
+      late = true;
+      reject(new DataError('unavailable',
+        'An older version of Aevum is open in another tab. Close that tab and try again.'));
+    };
+    request.onerror = () => {
+      if (request.error?.name === 'VersionError') {
+        reject(new DataError('unavailable', 'Aevum has been updated. Reload this page to carry on.',
+          { cause: request.error }));
+      } else {
+        reject(readable(request.error));
+      }
+    };
+    request.onsuccess = () => {
+      const db = request.result;
+      if (late) {
+        db.close();
+        return;
+      }
+      const forget = () => { opening = null; };
+      db.onversionchange = () => { // a newer version in another tab is waiting for us
+        db.close();
+        forget();
+      };
+      db.onclose = forget; // the browser cleared the site's data
+      resolve(db);
+    };
+  });
+}
+
+function readable(error) {
+  if (error instanceof DataError) return error;
+  if (error?.name === 'QuotaExceededError') {
+    return new DataError('full', 'There is no room left to save this. Free some space on this device or remove some images.',
+      { cause: error });
+  }
+  return error === null || error instanceof DOMException ? unavailable(error) : error;
+}
+
+// Without this the browser may clear the journal when the disk runs low.
+function askToStay() {
+  if (asked) return;
+  asked = true;
+  globalThis.navigator?.storage?.persist?.().catch(() => {});
+}
+
+// A request as a promise. A failure does not end the transaction by itself: whoever asked may
+// want to look at why, and an error nobody catches ends it in write().
+export function ask(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = (event) => {
+      event.preventDefault();
+      reject(request.error);
+    };
+  });
+}
+
+// Runs `work(store, changed)` in one transaction and resolves once it is really finished. Work may
+// await nothing but its own requests, or the transaction closes underneath it.
+async function run(mode, names, work) {
+  let tx;
+  try {
+    tx = (await connect()).transaction(names, mode);
+  } catch (error) {
+    if (error?.name !== 'InvalidStateError') throw readable(error);
+    opening = null; // the connection closed between two calls
+    try {
+      tx = (await connect()).transaction(names, mode);
+    } catch (again) {
+      throw readable(again);
+    }
+  }
+  const finished = new Promise((resolve, reject) => {
+    tx.oncomplete = resolve;
+    tx.onabort = () => reject(tx.error);
+  });
+  finished.catch(() => {}); // looked at below
+  const changes = [];
+  let value;
+  try {
+    value = await work((name) => tx.objectStore(name), (change) => changes.push(change));
+  } catch (error) {
+    try {
+      tx.abort();
+    } catch {
+      // It had already ended by itself.
+    }
+    await finished.catch(() => {});
+    throw readable(error?.name === 'AbortError' && tx.error ? tx.error : error);
+  }
+  try {
+    await finished;
+  } catch (error) {
+    throw readable(error);
+  }
+  announce(changes);
+  return value;
+}
+
+export const read = (names, work) => run('readonly', names, work);
+export const write = (names, work) => {
+  askToStay();
+  return run('readwrite', names, work);
+};
+
+const listeners = new Set();
+let channel;
+
+function openChannel() {
+  if (channel === undefined) {
+    channel = globalThis.BroadcastChannel ? new BroadcastChannel(NAME) : null;
+    if (channel) channel.onmessage = ({ data }) => data.forEach(tell);
+  }
+  return channel;
+}
+
+function tell(change) {
+  for (const listener of [...listeners]) {
+    try {
+      listener(change);
+    } catch (error) {
+      reportError(error); // one broken listener must not look like a failed save
+    }
+  }
+}
+
+function announce(changes) {
+  if (!changes.length) return;
+  openChannel()?.postMessage(changes);
+  changes.forEach(tell);
+}
+
+export function subscribe(listener) {
+  openChannel();
+  const own = (change) => listener(change); // so that the same function can subscribe twice
+  listeners.add(own);
+  return () => listeners.delete(own);
+}
