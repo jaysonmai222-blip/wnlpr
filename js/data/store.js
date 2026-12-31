@@ -8,7 +8,7 @@ import { DataError } from './errors.js';
 import { readPicture } from './pictures.js';
 import { dayResult } from './results.js';
 import {
-  BOOKS, IMAGE, JOURNAL, TRADE, TRANSACTION, checkCategory, clean, cleanTag, complete, invalid, merge, tagKey,
+  BACKTEST, BOOKS, IMAGE, JOURNAL, TRADE, TRANSACTION, checkCategory, clean, cleanTag, complete, invalid, merge, tagKey,
 } from './schema.js';
 
 export { DataError, subscribe };
@@ -90,6 +90,8 @@ const isHere = ({ bytes }) => Boolean(bytes); // from another device, the bytes 
 // One book of days with their trades and images. The names it says changes under are always
 // 'journals', 'trades' and 'images', so that a page need not know which book it is showing.
 function createBook(names) {
+  const FIELDS = names.oneADay ? JOURNAL : BACKTEST;
+
   // The unique index decides who has a date, however many presses or tabs are after it.
   async function saveDay(store, method, journal) {
     try {
@@ -109,7 +111,7 @@ function createBook(names) {
       const byJournal = Map.groupBy ? Map.groupBy(deals, (trade) => trade.journalId) : grouped(deals);
       return days
         .map((journal) => ({ ...journal, result: dayResult(journal, byJournal.get(journal.id)) }))
-        .sort((a, b) => (a.date === b.date ? b.createdAt - a.createdAt : (a.date < b.date ? 1 : -1)));
+        .sort((a, b) => (names.oneADay ? (a.date < b.date ? 1 : -1) : b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1)));
     }),
 
     get: (id) => getOne(names.journals, id),
@@ -119,7 +121,7 @@ function createBook(names) {
       typeof date === 'string' ? (await ask(store(names.journals).index('date').get(date))) ?? null : null)),
 
     async create(fields) {
-      const journal = stamped(complete(JOURNAL, fields, ['date']));
+      const journal = stamped(complete(FIELDS, fields, names.oneADay ? ['date'] : []));
       return write([names.journals], async (store, changed) => {
         await saveDay(store, 'add', journal);
         changed({ store: names.journals, id: journal.id });
@@ -129,7 +131,7 @@ function createBook(names) {
 
     // seen: the page that patch.page was written on. If another tab or device has stored a different one
     // since, what only that one says is added, instead of being written over.
-    update: (id, patch, { seen } = {}) => amend(names.journals, JOURNAL, id, patch, (next, current) => {
+    update: (id, patch, { seen } = {}) => amend(names.journals, FIELDS, id, patch, (next, current) => {
       if (seen === undefined || !patch.page || !current.page) return;
       if (JSON.stringify(current.page) !== JSON.stringify(seen)) next.page = joinPages(next.page, current.page);
     }, (store, next) => saveDay(store, 'put', next)),
@@ -172,6 +174,11 @@ function createBook(names) {
   };
 
   const images = {
+    get: async (id) => {
+      const image = await getOne(names.images, id);
+      return image && isHere(image) ? shown(image) : null;
+    },
+
     // coming: also those whose bytes are still on their way here, with null for a blob.
     list: ({ journalId, tradeId, coming = false } = {}) => read([names.images], async (store) => {
       if (!isId(journalId)) return [];

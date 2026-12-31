@@ -23,7 +23,6 @@ export const JOURNAL = {
     counted: ['entry', 'entries'],
     noResults: 'No results recorded',
     total: 'realized',
-    create: 'New journal',
     submit: 'Create journal',
     date: 'Date',
     all: 'All journals',
@@ -43,7 +42,7 @@ export const JOURNAL = {
 export const BACKTEST = {
   ...backtestBook,
   section: 'backtest',
-  oneADay: false, // the same day may be tested again, another way
+  oneADay: false, // a day may be tested many times, or not be named at all; they go by number
   keyOf: ({ id }) => id,
   isKey: Boolean,
   find: backtestBook.journals.get,
@@ -51,16 +50,14 @@ export const BACKTEST = {
   words: {
     title: 'Backtesting',
     add: 'ADD NEW BACKTEST',
-    empty: 'Nothing is tested yet. Begin with any past day.',
+    empty: 'Nothing is written yet. Begin with your first test.',
     counted: ['backtest'],
     noResults: 'No results recorded',
     total: 'backtested',
-    create: 'New backtest',
-    submit: 'Create backtest',
-    date: 'Day tested',
+    date: 'Day tested, if it matters',
     all: 'All backtests',
     page: 'Backtest page',
-    hint: 'Write what you find. Paste your charts anywhere.',
+    hint: 'Your analysis of the day, and how it played out. Paste your charts anywhere.',
     done: 'Done testing?',
     pnl: 'P&L',
     addUp: 'Or add the trades you would have taken, and they add up to the result.',
