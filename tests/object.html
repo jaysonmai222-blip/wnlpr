@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- An object on its own: tests/object.html?object=book&t=1200 . Without t it plays in a loop.
+     seek(ms) shows a moment; add &focus to look from where the camera ends. -->
+<meta charset="utf-8">
+<title>Object</title>
+<style>
+  @font-face { font-family: "Kaisei Tokumin"; src: url("../fonts/kaisei-tokumin-latin-400-normal.woff2"); }
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #f2ece0; } canvas { width: 100%; height: 100%; display: block; }
+</style>
+<script type="module">
+  import { createStudio, THREE } from '../js/objects/studio.js';
+  const query = new URLSearchParams(location.search);
+  await document.fonts.load('400 40px "Kaisei Tokumin"', '0123 AZ');
+  const make = Object.values(await import(`../js/objects/${query.get('object')}.js`)).find((v) => typeof v === 'function');
+  const studio = createStudio();
+  document.body.append(studio.renderer.domElement);
+  const object = make({ now: query.get('now') ? new Date(query.get('now')) : new Date() });
+  studio.scene.add(object.group);
+  studio.resize(innerWidth, innerHeight);
+  studio.camera.position.z = studio.distanceFor(innerHeight, innerHeight * 0.55);
+  const back = new THREE.Mesh(new THREE.PlaneGeometry(9, 9), new THREE.ShadowMaterial({ opacity: 0.2, color: '#5c3a1e' }));
+  back.position.z = -0.5;
+  back.receiveShadow = true;
+  studio.scene.add(back);
+  window.seek = (ms) => {
+    object.seek(ms);
+    if (query.has('focus')) {
+      object.group.updateWorldMatrix(true, true);
+      const f = object.focus();
+      const cover = Math.min(f.width / studio.camera.aspect, f.height) * 0.98;
+      studio.camera.position.copy(f.position).addScaledVector(f.normal, cover / (2 * Math.tan(studio.camera.fov * Math.PI / 360)));
+      studio.camera.up.copy(f.up);
+      studio.camera.lookAt(f.position);
+    }
+    studio.renderer.render(studio.scene, studio.camera);
+  };
+  window.object = object;
+  window.studio = studio;
+  if (query.has('t')) seek(+query.get('t'));
+  else requestAnimationFrame(function step(now) { seek(now % (object.duration + 1200)); requestAnimationFrame(step); });
+  document.documentElement.dataset.ready = '';
+</script>
