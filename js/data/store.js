@@ -2,7 +2,7 @@
 // Whatever depends on what is stored is checked inside the transaction that writes, so two quick
 // saves or two open tabs can never undo each other.
 
-import { joinPages } from '../account/merge.js';
+import { mergeWritten } from '../account/merge.js';
 import { ask, read, subscribe, write } from './database.js';
 import { DataError } from './errors.js';
 import { readPicture } from './pictures.js';
@@ -59,12 +59,28 @@ async function removeBy(store, name, index, id) {
 
 const inOrder = (a, b) => a.order - b.order || a.createdAt - b.createdAt;
 
-async function amend(name, fields, id, patch, check, save = (store, next) => ask(store(name).put(next))) {
-  const given = clean(fields, patch);
+/** given, put together with what another tab or device has stored since `seen`. */
+function together(fields, given, seen, current) {
+  const check = (record, key) => clean(fields, { [key]: record[key] });
+  const isLong = (key) => { try { check(current, key); return false; } catch { return true; } };
+  // What was put together before may be longer than fits. It can be written on until it is shortened.
+  for (const key of Object.keys(given)) if (!isLong(key)) check(given, key);
+  const next = mergeWritten(seen, given, current);
+  for (const key of Object.keys(next)) if (Array.isArray(next[key]) && key !== 'page') next[key] = check(next, key)[key];
+  return next;
+}
+
+/**
+ * seen: for a page, a text or a list in the patch, what it was written on. If another tab or device has
+ * stored something else since, the changes of both are kept, line by line. That may come to more than
+ * fits; it is stored whole all the same, so up to twice the usual length is let through here.
+ */
+async function amend(name, fields, id, patch, { seen, check, save = (store, next) => ask(store(name).put(next)) } = {}) {
+  const given = clean(fields, patch, '', seen ? 2 : 1);
   return write([name], async (store, changed) => {
     const current = await find(store, name, id);
     if (!Object.keys(given).length) return current;
-    const next = touched(merge(fields, current, given));
+    const next = touched(merge(fields, current, seen ? together(fields, given, seen, current) : given));
     check?.(next, current);
     await save(store, next);
     changed({ store: name, id, ...(next.journalId && { journalId: next.journalId }) });
@@ -133,12 +149,9 @@ function createBook(names) {
       });
     },
 
-    // seen: the page that patch.page was written on. If another tab or device has stored a different one
-    // since, what only that one says is added, instead of being written over.
-    update: (id, patch, { seen } = {}) => amend(names.journals, FIELDS, id, patch, (next, current) => {
-      if (seen === undefined || !patch.page || !current.page) return;
-      if (JSON.stringify(current.page) !== JSON.stringify(seen)) next.page = joinPages(next.page, current.page);
-    }, (store, next) => saveDay(store, 'put', next)),
+    // seen: see amend().
+    update: (id, patch, { seen } = {}) => amend(names.journals, FIELDS, id, patch,
+      { seen, save: (store, next) => saveDay(store, 'put', next) }),
 
     remove: (id) => write([names.journals, names.trades, names.images], async (store, changed) => {
       if (!isId(id) || !(await ask(store(names.journals).getKey(id)))) return;
@@ -165,7 +178,7 @@ function createBook(names) {
       });
     },
 
-    update: (id, patch) => amend(names.trades, TRADE, id, patch),
+    update: (id, patch, { seen } = {}) => amend(names.trades, TRADE, id, patch, { seen }),
 
     remove: (id) => write([names.trades, names.images], async (store, changed) => {
       const trade = isId(id) ? await ask(store(names.trades).get(id)) : null;
@@ -341,7 +354,7 @@ export const transactions = {
     });
   },
 
-  update: (id, patch) => amend('transactions', TRANSACTION, id, patch, checkCategory),
+  update: (id, patch) => amend('transactions', TRANSACTION, id, patch, { check: checkCategory }),
 
   remove: (id) => write(['transactions'], async (store, changed) => {
     if (!isId(id) || !(await ask(store('transactions').getKey(id)))) return;

@@ -219,6 +219,49 @@ const tests = {
     assert.equal(quiet, 1);
   },
 
+  async 'two versions of a page, a text or a list are put together when it is known what they were written on'() {
+    const page = await open();
+    const got = await page.evaluate(async () => {
+      const day = await journals.create({ date: '2026-02-02', page: [{ text: 'a\nb\nc' }, { image: 'i' }, { text: 'd' }],
+        missed: 'one\ntwo\nthree', premarket: { bias: 'up' }, tags: ['AMD', 'OTE'], pnlCents: 5 });
+      const mine = { page: [{ text: 'a\nb mine\nc' }, { image: 'i' }, { text: 'd' }], missed: 'one\ntwo more\nthree',
+        premarket: { bias: 'up\nmine' }, tags: ['AMD', 'OTE', 'SMT'], pnlCents: 7 };
+      await journals.update(day.id, { page: [{ text: 'A\nb theirs' }, { image: 'i' }, { image: 'j' }, { text: 'd' }], missed: 'One\ntwo',
+        premarket: { bias: 'down', draw: 'high' }, tags: ['ote', 'PO3'], pnlCents: 6 });
+      const both = await journals.update(day.id, mine, { seen: day });
+      const over = await journals.update(day.id, { missed: 'blind' });
+      const { id } = await trades.create(day.id, { setup: 'one\ntwo', entry: '1', tags: ['AMD'] });
+      await trades.update(id, { setup: 'One\ntwo', entry: '2', tags: [] });
+      const trade = await trades.update(id, { setup: 'one\ntwo more', entry: '3', tags: ['AMD', 'SMT'] },
+        { seen: { setup: 'one\ntwo', tags: ['AMD'] } });
+      return { both, over: over.missed, trade: [trade.setup, trade.entry, trade.tags] };
+    });
+    assert.deepEqual(got.both.page, [{ text: 'A\nb mine\nb theirs' }, { image: 'i' }, { image: 'j' }, { text: 'd' }]);
+    assert.deepEqual([got.both.missed, got.both.premarket.bias, got.both.premarket.draw, got.both.pnlCents],
+      ['One\ntwo more', 'down\nmine', 'high', 7]);
+    assert.deepEqual(got.both.tags, ['SMT', 'ote', 'PO3']);
+    assert.equal(got.over, 'blind');
+    assert.deepEqual(got.trade, ['One\ntwo more', '3', ['SMT']]);
+  },
+
+  async 'two versions that together are longer than fits are kept whole, and can be written on'() {
+    const page = await open();
+    const got = await page.evaluate(async () => {
+      const day = await journals.create({ date: '2026-02-02', missed: 'begin', page: [{ text: 'begin' }] });
+      const [mine, theirs] = ['m', 't'].map((letter) => ({ missed: letter.repeat(15000), page: [{ text: letter.repeat(150000) }] }));
+      await journals.update(day.id, theirs);
+      const both = await journals.update(day.id, mine, { seen: day });
+      const more = await journals.update(day.id, { missed: `${both.missed}!`, page: [...both.page, { text: '!' }] }, { seen: both });
+      const size = ({ missed, page }) => [missed.length, page.reduce((sum, { text }) => sum + text.length, 0)];
+      await journals.update(day.id, { missed: 'short' }, { seen: more });
+      return {
+        both: size(both), more: size(more),
+        again: (await refusal(() => journals.update(day.id, { missed: 'x'.repeat(20001) }, { seen: { missed: 'short' } }))).field,
+      };
+    });
+    assert.deepEqual(got, { both: [30001, 300000], more: [30002, 300001], again: 'missed' });
+  },
+
   async 'what does not fit is refused'() {
     const page = await open();
     const got = await page.evaluate(async () => {

@@ -1,6 +1,7 @@
 // All days of a book as a wall of cards, newest first, with the way to start another. Cards are
 // built once and only touched again when what they show has changed.
 
+import { arrival, arrivalWords, onArrival } from '../../data/arrival.js';
 import { formatMoney } from '../../data/money.js';
 import { summarise } from '../../data/results.js';
 import { ARROW, drawing } from '../../marks.js';
@@ -74,16 +75,19 @@ function createCard({ id }, open, { keyOf, oneADay, images }) {
     card,
     get key() { return keyOf(shown); },
     destroy: () => sight?.destroy(),
-    /** number: a backtest's, which goes by it instead of by a day. */
-    show(journal, number) {
+    /**
+     * number: a backtest's, which goes by it instead of by a day. isWhole: whether its trades are sure to
+     * be here too; if not, it says nothing of a result.
+     */
+    show(journal, number, isWhole) {
       shown = journal;
       const { date, result } = journal;
       sight?.show(journal, true);
-      const now = JSON.stringify([date, result, number]);
+      const now = JSON.stringify([date, result, number, isWhole]);
       if (now === last) return;
       last = now;
       const money = formatMoney(result.pnlCents, { sign: true });
-      card.dataset.status = result.status;
+      card.dataset.status = isWhole ? result.status : 'unrecorded';
       let name = `Backtest ${number}`;
       if (sight) {
         weekday.textContent = name;
@@ -94,13 +98,13 @@ function createCard({ id }, open, { keyOf, oneADay, images }) {
         month.textContent = `${parts.month} ${parts.year}`;
         name = `${parts.weekday}, ${parts.month} ${parts.day}, ${parts.year}`;
       }
-      status.textContent = STATUS[result.status];
-      pnl.textContent = money || '–';
-      trades.textContent = count(result.tradeCount, 'trade');
-      note.textContent = withoutPnl(result);
+      status.textContent = isWhole ? STATUS[result.status] : '';
+      pnl.textContent = isWhole ? money || '–' : '';
+      trades.textContent = isWhole ? count(result.tradeCount, 'trade') : '';
+      note.textContent = isWhole ? withoutPnl(result) : '';
       card.setAttribute('aria-label', [
         name,
-        STATUS[result.status], money || 'P&L not recorded', trades.textContent, note.textContent,
+        ...(isWhole ? [STATUS[result.status], money || 'P&L not recorded', trades.textContent, note.textContent] : ['the result is not here yet']),
       ].filter(Boolean).join(', '));
     },
   };
@@ -156,6 +160,7 @@ export function createLibrary({ book, open, go }) {
     el('p', { class: 'ui-text' }, words.empty));
   const grid = el('ul', { class: 'journal-grid', role: 'list' }, el('li', { class: 'journal-cell' }, add));
   const trouble = el('div');
+  const coming = el('p', { class: 'ui-text journal-coming', role: 'status', hidden: true });
   // In the corner of the screen, wherever on the wall one is. A real link, as in the header.
   const corner = el('a', {
     class: `journal-beside${beside.back ? ' is-back' : ''}`, href: addressOf(beside),
@@ -167,14 +172,19 @@ export function createLibrary({ book, open, go }) {
   }, beside.label, drawing('journal-arrow', 'path', { d: ARROW }, '0 0 48 14'));
   const node = el('div', { class: 'journal-library' },
     el('header', { class: 'journal-head' }, el('h1', { class: 'journal-title' }, words.title), totals, send),
-    trouble, grid, corner);
+    trouble, coming, grid, corner);
   node.hidden = true; // until the first reading, so that the empty page is never shown by mistake
 
-  function show(list) {
+  /** state: see arrival(). Until it is null, this is only a part. */
+  function show(list, state) {
     const { pnlCents } = summarise(list);
-    total.textContent = count(list.length, ...words.counted);
-    realized.textContent = pnlCents === null
-      ? words.noResults : `${formatMoney(pnlCents, { sign: true })} ${words.total}`;
+    total.textContent = count(list.length, ...words.counted) + (state ? ' so far' : '');
+    realized.hidden = Boolean(state);
+    realized.textContent = pnlCents === null ? words.noResults : `${formatMoney(pnlCents, { sign: true })} ${words.total}`;
+    const said = state ? arrivalWords(state, words.whole) : '';
+    if (coming.textContent !== said) coming.textContent = said; // read aloud only when it is news
+    coming.hidden = !state;
+    totals.hidden = Boolean(state) && !list.length;
 
     const present = new Set(list.map(({ id }) => id));
     for (const [id, old] of cards) {
@@ -183,15 +193,15 @@ export function createLibrary({ book, open, go }) {
       old.node.remove();
       cards.delete(id);
     }
-    if (send) send.hidden = !list.length;
-    if (list.length) empty.remove();
+    if (send) send.hidden = !list.length || Boolean(state);
+    if (list.length || state) empty.remove();
     else grid.append(empty);
     // Walks along the wall and moves only what is out of place.
     let place = grid.children[1] ?? null;
     for (const [i, journal] of list.entries()) {
       let card = cards.get(journal.id);
       if (!card) cards.set(journal.id, card = createCard(journal, open, book));
-      card.show(journal, list.length - i);
+      card.show(journal, list.length - i, !state);
       if (card.node === place) place = place.nextElementSibling;
       else grid.insertBefore(card.node, place);
     }
@@ -202,14 +212,15 @@ export function createLibrary({ book, open, go }) {
     timer = 0;
     const mine = ++turn;
     try {
+      const state = await arrival(); // first, so that a list read after the last portion is never called a part of it
       const list = await journals.list();
       if (mine !== turn || gone) return;
-      show(list);
+      show(list, state);
       trouble.replaceChildren();
-      grid.hidden = totals.hidden = false;
+      grid.hidden = false;
     } catch (error) {
       if (mine !== turn || gone) return;
-      grid.hidden = totals.hidden = true;
+      grid.hidden = totals.hidden = coming.hidden = true;
       trouble.replaceChildren(errorState(error, refresh));
     }
   }
@@ -218,6 +229,7 @@ export function createLibrary({ book, open, go }) {
     if (store === 'images' && oneADay) return; // no card of the Journal shows one
     timer ||= setTimeout(refresh, PAUSE);
   });
+  const stopArrival = onArrival(() => { timer ||= setTimeout(refresh, PAUSE); });
 
   return {
     node,
@@ -233,6 +245,7 @@ export function createLibrary({ book, open, go }) {
       clearTimeout(timer);
       for (const card of cards.values()) card.destroy();
       stop();
+      stopArrival();
     },
   };
 }

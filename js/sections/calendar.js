@@ -1,6 +1,7 @@
 // The month at a glance. Everything here is worked out from the journals; the calendar keeps
 // nothing of its own, so it can never disagree with them.
 
+import { arrival, arrivalWords, onArrival } from '../data/arrival.js';
 import { journals, subscribe } from '../data/store.js';
 import { addMonths, formatDate, isDate, isMonth, monthGrid, today } from '../data/dates.js';
 import { formatMoney, shortMoney } from '../data/money.js';
@@ -90,7 +91,7 @@ function createFigures(names) {
       all.losing.set(String(sum.losingDays));
       all.neutral.set(String(sum.neutralDays));
     },
-    // For dates that make no sense: no figure, rather than those of other dates.
+    // For dates that make no sense, and while journals are missing: no figure, rather than a wrong one.
     clear() {
       for (const name of names) all[name].set('–');
     },
@@ -107,8 +108,10 @@ function createDay(date, onclick) {
     number, el('span', { class: 'calendar-result' }, full, short), count);
   return {
     node,
-    set(journal, isToday) {
-      const { pnlCents = null, status = 'none', tradeCount = 0, unrecorded = 0 } = journal?.result ?? {};
+    /** isComing: a journal, or the trades of one, may not be here yet. Nothing is said of any result then. */
+    set(journal, isToday, isComing) {
+      const { pnlCents = null, status = 'none', tradeCount = 0, unrecorded = 0 }
+        = (isComing ? journal && { status: 'unrecorded' } : journal?.result) ?? {};
       node.dataset.status = status; // 'none' is a day without a journal
       const amount = formatMoney(pnlCents, { sign: true });
       setText(full, amount);
@@ -120,8 +123,8 @@ function createDay(date, onclick) {
         ...(unrecorded ? [el('span', { class: 'calendar-open' })] : []),
       ] : []));
       const said = {
-        none: 'no journal',
-        unrecorded: NOT_RECORDED,
+        none: isComing ? 'nothing here yet' : 'no journal',
+        unrecorded: isComing ? 'journal, its result is not here yet' : NOT_RECORDED,
         neutral: `break-even, ${amount}`,
         win: `gain, ${amount}`,
         loss: `loss, ${amount}`,
@@ -154,6 +157,7 @@ export function createSection({ body, go, detail }) {
   let now = today();
   let month = null; // the one that is shown
   let list = null; // the journals, once they have been read
+  let state = null; // whether they are all here: see arrival()
   let byDate = new Map();
   let days = new Map(); // date -> its cell
   let chosen = null; // the one day of the grid that Tab stops at
@@ -267,10 +271,13 @@ export function createSection({ body, go, detail }) {
     if (!list) return;
     if (month !== monthAsked()) buildMonth();
     toToday.classList.toggle('is-here', month === now.slice(0, 7));
-    for (const [date, day] of days) day.set(byDate.get(date), date === now);
-    monthly.set(summarise(list, `${month}-01`, `${month}-31`));
+    for (const [date, day] of days) day.set(byDate.get(date), date === now, Boolean(state));
+    if (state) monthly.clear();
+    else monthly.set(summarise(list, `${month}-01`, `${month}-31`));
     renderPeriod();
-    nothing.hidden = list.length > 0;
+    nothing.hidden = list.length > 0 || Boolean(state);
+    setText(coming, state ? arrivalWords(state, 'journal') : '');
+    coming.hidden = !state;
     period.hidden = list.length === 0;
   }
 
@@ -307,7 +314,8 @@ export function createSection({ body, go, detail }) {
     sheet.append(
       el('p', { class: 'ui-text' }, date > now
         ? 'This day is still to come. Its journal can be prepared already.'
-        : 'There is no journal for this day.'),
+        : state ? 'The journal of this day is not here yet, if there is one. What you write now is put together with it.'
+          : 'There is no journal for this day.'),
       el('div', { class: 'ui-actions' }, create, button('Cancel', () => close(), { 'data-browse': true })));
     create.focus();
   }
@@ -348,7 +356,7 @@ export function createSection({ body, go, detail }) {
     const reversed = !unfinished.some(Boolean) && start && end && start > end;
     from.setError(unfinished[0]);
     to.setError(reversed ? 'This date must not be before the first one.' : unfinished[1]);
-    if (reversed || unfinished.some(Boolean)) sums.clear();
+    if (state || reversed || unfinished.some(Boolean)) sums.clear();
     else sums.set(summarise(list, start || null, end || null));
   }
 
@@ -362,7 +370,8 @@ export function createSection({ body, go, detail }) {
 
   const nothing = el('div', { class: 'calendar-nothing' }, emptyState('No journals yet.',
     'Choose a day to write its first one.'));
-  const content = el('div', { class: 'calendar-content' },
+  const coming = el('p', { class: 'ui-text calendar-coming', role: 'status', hidden: true });
+  const content = el('div', { class: 'calendar-content' }, coming,
     el('section', { class: 'calendar-overview', 'aria-labelledby': heading.id },
       el('div', { class: 'calendar-head' }, toToday, back.node, heading, forward.node),
       monthly.node, table, createLegend()),
@@ -385,9 +394,10 @@ export function createSection({ body, go, detail }) {
     try {
       do {
         again = false;
+        const standing = await arrival(); // first, so that it is never ahead of the list
         const read = await journals.list();
         if (gone) return;
-        list = read;
+        [list, state] = [read, standing];
         byDate = new Map(list.map((journal) => [journal.date, journal]));
       } while (again);
       render();
@@ -427,6 +437,7 @@ export function createSection({ body, go, detail }) {
 
   document.addEventListener('visibilitychange', seen);
   const unsubscribe = subscribe(load);
+  const stopArrival = onArrival(load);
   watchClock();
   load();
 
@@ -438,6 +449,7 @@ export function createSection({ body, go, detail }) {
     destroy() {
       gone = true;
       unsubscribe();
+      stopArrival();
       document.removeEventListener('visibilitychange', seen);
       clearTimeout(midnight);
       clearTimeout(typing);

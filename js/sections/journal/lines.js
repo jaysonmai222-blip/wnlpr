@@ -39,6 +39,17 @@ function join(a, b) {
   return [...a.slice(0, -1), a.at(-1) + b[0], ...b.slice(1)];
 }
 
+/** Where a place on lines is after weave() (js/account/merge.js) made `next` of them. */
+export function follow({ line, offset }, lines, { lines: next, from }) {
+  const at = from.indexOf(line);
+  if (at >= 0) return { line: at, offset };
+  // Its line gave way: the place is on the one that is there now, at the end if it was at the end.
+  const before = from.reduce((last, was, i) => (was >= 0 && was < line ? i : last), -1);
+  const now = Math.max(0, Math.min(before + 1, next.length - 1));
+  const most = next.length ? lengthOf(next[now]) : 0;
+  return { line: now, offset: offset >= lengthOf(lines[line] ?? '') ? most : Math.min(offset, most) };
+}
+
 /** There is always a line to write on, before, between and after the images. */
 export function pad(lines, cursor = null) {
   const out = [];

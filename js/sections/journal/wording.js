@@ -15,5 +15,10 @@ export function dateParts(date) {
 
 export const withoutPnl = ({ unrecorded }) => (unrecorded ? `${count(unrecorded, 'trade')} without P&L` : '');
 
+/** The same for a stretch of days, from summarise(); also said so in the Calendar. */
+export const leftWithoutPnl = ({ unrecordedDays, unrecordedTrades }) => [
+  unrecordedDays && `${count(unrecordedDays, 'journal')} without P&L left out`, withoutPnl({ unrecorded: unrecordedTrades }),
+].filter(Boolean).join(', ');
+
 /** A year being typed is 0002, then 0020, then 0202: real days, but nobody means them. */
 export const isPlausible = (date) => isDate(date) && date >= '1900';

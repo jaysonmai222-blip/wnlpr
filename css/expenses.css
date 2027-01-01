@@ -149,3 +149,6 @@
 @media (max-width: 380px) {
   .expenses-filters, .expenses-form { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* While the records are still being brought in from the account. */
+.expenses .expenses-coming { margin-top: .75rem; }

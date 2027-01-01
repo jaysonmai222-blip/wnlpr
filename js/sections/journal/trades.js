@@ -2,7 +2,7 @@
 
 import { TRADE, clean } from '../../data/schema.js';
 import { editMoney, formatMoney, parseMoney } from '../../data/money.js';
-import { suggestR } from '../../data/results.js';
+import { doubtR, suggestR } from '../../data/results.js';
 import { button, confirm, el, errorState, field, input, notify, select, textarea, useStyles } from '../../ui.js';
 import { createAutosave } from './autosave.js';
 import { meansWords, readData, sayLeftOut } from './clipboard.js';
@@ -20,6 +20,15 @@ let made = 0;
 const inR = (r) => `${String(r).replace('-', '−')}R`;
 // Checked as it is typed by the store's own rules, so one bad number never holds up the rest.
 const checked = (key) => (text) => clean(TRADE, { [key]: text })[key];
+
+/** What doubtR() found, said calmly: which R counts, and why not the other. */
+function doubtWords({ why, written, worked, r }, pnlCents) {
+  if (why === 'different') return `The prices give ${inR(worked)}. The R written here is the one that counts.`;
+  const result = `the P&L is a ${pnlCents > 0 ? 'gain' : 'loss'}`;
+  if (written === null) return `The prices give ${inR(worked)}, but ${result}. This trade is left out of the R figures.`;
+  return r === null ? `Left out of the R figures: this says ${inR(written)}, but ${result}.`
+    : `${inR(written)} does not count, because ${result}. The ${inR(r)} the prices give counts instead.`;
+}
 
 // What was once written in the details is not hidden behind them.
 const DETAILS = ['size', 'entry', 'stop', 'target', 'exit', 'session', 'setup', 'trigger', 'confluences',
@@ -84,21 +93,20 @@ function createRow(record, { book, sessionsId, onRemove }) {
 
   function createPanel() {
     const fields = new Map(); // key -> { control, parse, text, base }; base is the text last known to be stored
-    let tagsWaiting = null;
 
     const state = el('p', { class: 'trade-state', role: 'status' });
     const retry = button('Try again', () => form.flush(), { kind: 'quiet', hidden: true });
 
     form = createAutosave({
-      async save(patch) {
-        if (gone) return; // deleted while this was waiting
-        const stored = await trades.update(id, patch);
+      async save(patch, seen) {
+        if (gone) return null; // deleted while this was waiting
+        const stored = await trades.update(id, patch, { seen });
         for (const key of Object.keys(patch)) {
           const entry = fields.get(key);
           if (entry && holds(entry, patch[key])) entry.base = entry.control.value;
         }
-        if (patch.tags && patch.tags === tagsWaiting) tagsWaiting = null;
         take(stored);
+        return stored; // the texts and tags take it from here
       },
       onState(name, error) {
         const words = {
@@ -140,13 +148,18 @@ function createRow(record, { book, sessionsId, onRemove }) {
       return made;
     }
 
-    const number_ = (key, label) => add(key, label, input({ inputMode: 'decimal' }));
-    const words = (key, label, props, options) => add(key, label, textarea(props), options);
+    const number_ = (key, label, options) => add(key, label, input({ inputMode: 'decimal' }), options);
+    // Texts, which another tab or device may be writing on too: see bind() in autosave.js.
+    const words = (key, label, props, options) => {
+      const made = form.bind(field(label, textarea(props), options), key, { parse: checked(key), value: known[key] });
+      made.control.addEventListener('blur', render);
+      return made;
+    };
 
     const direction = add('direction', 'Direction', select(DIRECTIONS));
     const pnl = add('pnlCents', book.words.pnl, input({ placeholder: 'Not recorded' }), // phones' number pads have no minus
-      { parse: parseMoney, text: editMoney, hint: '$0 is a break-even' });
-    const r = add('r', 'R multiple', input({}));
+      { parse: parseMoney, text: editMoney, hint: '$0 is a break-even, 0R' });
+    const r = add('r', 'Realized R', input({}));
 
     const suggestion = el('span', {});
     const use = button('Use', () => {
@@ -155,15 +168,33 @@ function createRow(record, { book, sessionsId, onRemove }) {
       r.control.focus();
     }, { kind: 'quiet', 'aria-label': 'Use the R worked out from prices' });
     const suggested = el('p', { class: 'trade-suggested' }, suggestion, use);
-    r.node.append(suggested);
+    const doubt = el('p', { class: 'ui-hint', id: `${r.control.id}-doubt`, hidden: true });
+    r.control.setAttribute('aria-describedby', `${r.control.getAttribute('aria-describedby')} ${doubt.id}`);
+    r.node.append(suggested, doubt);
 
-    function suggest() {
-      const typed = (key) => fields.get(key).control.value;
-      // Without a direction the prices alone do not say which way round the trade was.
-      const chosen = ['long', 'short'].includes(direction.control.value);
-      const worked = typed('r').trim() || !chosen ? null : suggestR({
-        direction: direction.control.value, entry: typed('entry'), stop: typed('stop'), exit: typed('exit'),
-      });
+    // As it is typed; what cannot be stored says nothing yet.
+    function written() {
+      return Object.fromEntries(['direction', 'entry', 'stop', 'exit', 'r', 'pnlCents'].map((key) => {
+        const { control, parse } = fields.get(key);
+        try {
+          return [key, parse(control.value)];
+        } catch {
+          return [key, null];
+        }
+      }));
+    }
+
+    function suggest(event) {
+      const trade = written();
+      const found = doubtR(trade);
+      // Half a number is no mistake yet: pointed out once the field is left, and taken back at once.
+      if (!found || event?.type !== 'input' || !doubt.hidden) {
+        doubt.hidden = !found;
+        doubt.textContent = found ? doubtWords(found, trade.pnlCents) : '';
+      }
+      // Without a direction the prices alone do not say which way round the trade was. A break-even is 0R anyway.
+      const useful = ['long', 'short'].includes(trade.direction) && trade.pnlCents !== 0 && !found;
+      const worked = r.control.value.trim() || !useful ? null : suggestR(trade);
       suggested.hidden = worked === null;
       if (worked === null) return;
       suggestion.dataset.r = worked;
@@ -172,11 +203,9 @@ function createRow(record, { book, sessionsId, onRemove }) {
 
     const picker = createTagPicker({
       value: known.tags,
-      onchange(tags) {
-        tagsWaiting = tags;
-        form.set('tags', tags);
-      },
+      onchange: (tags) => form.set('tags', tags),
     });
+    form.list('tags', known.tags, picker.set);
     const gallery = createGallery({ book, journalId, tradeId: id, title: 'Screenshots' });
 
     const group = (name, className, ...children) => {
@@ -195,7 +224,7 @@ function createRow(record, { book, sessionsId, onRemove }) {
         add('session', 'Session', input({ maxLength: 200, list: sessionsId })).node,
         number_('size', 'Position size').node),
       group('Prices', 'trade-short',
-        number_('entry', 'Entry').node, number_('stop', 'Stop loss').node,
+        number_('entry', 'Entry').node, number_('stop', 'Initial stop loss', { hint: 'Where it stood at the entry' }).node,
         number_('target', 'Take profit').node, number_('exit', 'Exit').node),
       group('Execution', 'trade-long',
         words('setup', 'Setup').node, words('trigger', 'Entry trigger').node,
@@ -232,6 +261,7 @@ function createRow(record, { book, sessionsId, onRemove }) {
     });
     holder.addEventListener('input', suggest);
     holder.addEventListener('change', suggest);
+    holder.addEventListener('focusout', suggest);
     suggest();
 
     return {
@@ -241,7 +271,7 @@ function createRow(record, { book, sessionsId, onRemove }) {
           // Not where someone is writing, nor over something not stored yet.
           if (document.activeElement !== entry.control && entry.control.value === entry.base) write(entry, key);
         }
-        if (!tagsWaiting) picker.set(known.tags);
+        form.take(known);
         suggest();
       },
       pending: () => form.pending,

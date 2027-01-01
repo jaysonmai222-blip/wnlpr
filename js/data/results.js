@@ -6,6 +6,7 @@ const statusOf = (cents) => {
   return cents > 0 ? 'win' : 'loss';
 };
 
+// A figure typed for the day stands until every trade has a P&L of its own; from then on their sum counts.
 export function dayResult(journal, trades = []) {
   const counts = { win: 0, loss: 0, neutral: 0, unrecorded: 0 };
   let sum = 0;
@@ -15,7 +16,7 @@ export function dayResult(journal, trades = []) {
   }
   let pnlCents = journal?.pnlCents ?? null;
   let source = pnlCents == null ? null : 'manual';
-  if (counts.unrecorded < trades.length) {
+  if (counts.unrecorded < trades.length && (source === null || counts.unrecorded === 0)) {
     source = 'trades';
     // Zero so far, with a trade still to be filled in, is not yet a break-even day.
     pnlCents = sum === 0 && counts.unrecorded > 0 ? null : sum;
@@ -76,42 +77,67 @@ export function suggestR({ direction, entry, stop, exit }) {
   return Math.round(((out - from) / (from - risk)) * 100) / 100 || 0;
 }
 
+const writtenR = ({ r }) => (String(r ?? '').trim() === '' ? null : Number(r));
+
 /**
  * What a trade really returned for each 1R risked: { r }, or { why } it cannot be told.
- * A break-even is 0R, whatever price did later or was written down as possible. The R written in the
+ * A break-even is always 0R, whatever its stop, its prices or the R written down. The R written in the
  * Journal comes before the one its prices give; one that calls a loss a gain, or the reverse, is not believed.
  */
 export function realizedR(trade) {
   const { pnlCents } = trade;
   if (pnlCents == null) return { why: 'unfinished' };
-  const written = String(trade.r ?? '').trim() === '' ? null : Number(trade.r);
-  const known = [written, suggestR(pnlCents === 0 ? { ...trade, exit: trade.entry } : trade)].filter(Number.isFinite);
-  if (!known.length) return { why: 'riskless' };
   if (pnlCents === 0) return { r: 0 };
+  const known = [writtenR(trade), suggestR(trade)].filter(Number.isFinite);
+  if (!known.length) return { why: 'riskless' };
   const r = known.find((one) => one === 0 || one > 0 === pnlCents > 0);
   return r === undefined ? { why: 'contradictory' } : { r };
+}
+
+const ROUNDING = 0.05; // R; nobody means anything by less
+
+/**
+ * What to point out at a trade about its R, or null: { why, written, worked, r }. worked is the R of its prices.
+ * 'contradictory': the R it goes by has the opposite sign of the P&L, and r is what counts instead, or null.
+ * 'different': the written R counts, and the prices give another.
+ */
+export function doubtR(trade) {
+  const { pnlCents } = trade;
+  const [written, worked] = [writtenR(trade), suggestR(trade)];
+  if (pnlCents === 0) return null;
+  const { r = null, why } = realizedR(trade);
+  if (why === 'contradictory' || (pnlCents != null && written !== null && r !== written)) {
+    return { why: 'contradictory', written, worked, r };
+  }
+  if (written === null || worked === null || Math.abs(written - worked) <= ROUNDING + 1e-9) return null;
+  // Without a direction, a stop moved past the entry makes the prices read as the opposite trade.
+  if (!trade.direction && written * worked < 0) return null;
+  return { why: 'different', written, worked, r: written };
 }
 
 const mean = (list) => (list.length ? list.reduce((sum, r) => sum + r, 0) / list.length : null);
 
 /**
- * The course of the realized results from `from` on, both of days whose trades add up and of days with
- * one figure. days: journals.list({ trades: true }). startCents: the balance before the first of them all, or null.
- * points hold one entry for each day with a result; totalCents counts from the beginning of the period.
+ * The course of the realized results from `from` to `to`, both included, both of days whose trades add up and
+ * of days with one figure. days: journals.list({ trades: true }). startCents: the balance before the first of them
+ * all, or null. points hold one entry for each day with a result: totalCents counts from the beginning of the
+ * period, equityCents is the balance that evening, or null. missing and missingBefore are summarise()'s counts of
+ * what has no P&L, in the period and before it; laterDays are those with results or trades after `to`.
  */
-export function performance(days, { from = null, startCents = null } = {}) {
+export function performance(days, { from = null, to = null, startCents = null } = {}) {
   const points = [];
   const ratios = [];
   const leftOut = { unfinished: 0, riskless: 0, contradictory: 0 };
-  let before = 0;
+  const inOrder = [...days].sort((a, b) => (a.date < b.date ? -1 : 1));
+  const earlier = summarise(from ? inOrder.filter(({ date }) => date < from) : []);
+  const inPeriod = inOrder.filter(({ date }) => !(from && date < from) && !(to && date > to));
+  const openingCents = startCents == null ? null : startCents + (earlier.pnlCents ?? 0);
   let sum = 0;
-  for (const { date, result, trades } of [...days].sort((a, b) => (a.date < b.date ? -1 : 1))) {
-    const { pnlCents } = result;
-    if (from && date < from) {
-      before += pnlCents ?? 0;
-      continue;
+  for (const { date, result: { pnlCents }, trades } of inPeriod) {
+    if (pnlCents != null) {
+      sum += pnlCents;
+      points.push({ date, pnlCents, totalCents: sum, equityCents: openingCents == null ? null : openingCents + sum });
     }
-    if (pnlCents != null) points.push({ date, pnlCents, totalCents: sum += pnlCents });
     for (const trade of trades) {
       const { r, why } = realizedR(trade);
       if (why) leftOut[why] += 1;
@@ -119,7 +145,6 @@ export function performance(days, { from = null, startCents = null } = {}) {
     }
   }
   const netCents = points.length ? sum : null;
-  const openingCents = startCents == null ? null : startCents + before;
   const [averageWin, averageLoss] = [mean(ratios.filter((r) => r > 0)), mean(ratios.filter((r) => r < 0))];
   return {
     points,
@@ -133,5 +158,8 @@ export function performance(days, { from = null, startCents = null } = {}) {
     rewardToRisk: averageWin != null && averageLoss != null ? averageWin / -averageLoss : null,
     measured: ratios.length,
     leftOut,
+    missing: summarise(inPeriod),
+    missingBefore: earlier,
+    laterDays: inOrder.filter(({ date, result, trades }) => to && date > to && (result.pnlCents != null || trades.length)).length,
   };
 }

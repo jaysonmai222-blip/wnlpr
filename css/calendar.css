@@ -302,3 +302,6 @@
   .calendar-ring { fill: Highlight; }
   .calendar-key { forced-color-adjust: none; }
 }
+
+/* While the days are still being brought in from the account. */
+.calendar-coming:not([hidden]) { margin-block: .75rem 1.25rem; }

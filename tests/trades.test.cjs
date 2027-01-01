@@ -243,10 +243,56 @@ const tests = {
     await flush(page);
     assert.equal((await recorded(page))[0].r, '');
     await row.getByRole('button', { name: 'Use the R' }).click();
-    assert.equal(await row.getByLabel('R multiple').inputValue(), '2.1');
+    assert.equal(await row.getByLabel('Realized R', { exact: true }).inputValue(), '2.1');
     assert.equal(await row.locator('.trade-suggested').isVisible(), false);
     await flush(page);
     assert.equal((await recorded(page))[0].r, '2.1');
+  },
+
+  async 'an R that disagrees with the prices or the P&L is pointed out, and nothing else is'() {
+    const page = await openTrades();
+    const row = await addTrade(page);
+    const r = row.getByLabel('Realized R', { exact: true });
+    const pnl = row.getByLabel('Realized P&L');
+    const says = (text) => eventually(async () => assert.deepEqual(
+      await row.locator('[id$="-doubt"]:visible').allTextContents(), text ? [text] : [],
+    ));
+    const put = async (control, text) => { await control.fill(text); await control.blur(); };
+    await put(row.getByLabel('Entry', { exact: true }), '100');
+    await put(row.getByLabel('Initial stop loss'), '90');
+    await put(pnl, '50');
+    await put(r, '3');
+    await says(null); // without an exit there is nothing to hold it against
+    await put(row.getByLabel('Exit', { exact: true }), '105'); // 5 / 10
+    await says('The prices give 0.5R. The R written here is the one that counts.');
+    assert.match(await r.evaluate((node) => node.getAttribute('aria-describedby')), /-doubt/);
+    await put(r, '0.55'); // rounding
+    await says(null);
+    await put(r, '0.56');
+    await says('The prices give 0.5R. The R written here is the one that counts.');
+
+    await put(r, '-1');
+    await says('−1R does not count, because the P&L is a gain. The 0.5R the prices give counts instead.');
+    await put(pnl, '-50');
+    await says(null); // which way round it was is not said, and the stop may have been moved past the entry
+    await row.getByLabel('Direction').selectOption('long');
+    await says('The prices give 0.5R. The R written here is the one that counts.');
+    await put(r, '');
+    await says('The prices give 0.5R, but the P&L is a loss. This trade is left out of the R figures.');
+    await put(row.getByLabel('Exit', { exact: true }), '');
+    await put(r, '2');
+    await says('Left out of the R figures: this says 2R, but the P&L is a loss.');
+    await put(pnl, '0'); // a break-even is 0R whatever is written
+    await says(null);
+    await put(pnl, '');
+    await says(null);
+
+    await put(row.getByLabel('Exit', { exact: true }), '120');
+    await r.fill('');
+    await r.pressSequentially('-'); // not while it is being typed
+    await says(null);
+    await flush(page);
+    assert.equal((await recorded(page))[0].r, '2'); // what was typed is never changed
   },
 
   async 'a hypothetical never changes the result'() {
@@ -278,11 +324,32 @@ const tests = {
     });
     await eventually(async () => assert.equal(await row.getByLabel('Instrument').inputValue(), 'ES'));
     assert.equal(await row.getByLabel('Setup').inputValue(), 'PO3');
-    assert.equal(await row.getByLabel('Notes', { exact: true }).inputValue(), 'Mine');
+    await eventually(async () => assert.equal(await row.getByLabel('Notes', { exact: true }).inputValue(), 'Mine\nTheirs'));
     await row.locator('.tag-chip', { hasText: 'AMD' }).waitFor();
     await flush(page);
     const [trade] = await recorded(page);
-    assert.deepEqual([trade.instrument, trade.notes], ['ES', 'Mine']);
+    assert.deepEqual([trade.instrument, trade.notes], ['ES', 'Mine\nTheirs']);
+  },
+
+  async 'a text of a trade keeps what two tabs write in it'() {
+    const page = await openTrades();
+    await page.evaluate(async () => store.trades.create((await day()).id, { setup: 'First lnog\nSecond\nThird' }));
+    const other = await page.context().newPage();
+    watch(other);
+    await visit(other);
+    await other.evaluate(() => mount('createTrades'));
+    for (const each of [page, other]) await each.locator('.trade-toggle').click();
+    const [a, b] = [page, other].map((each) => each.getByLabel('Setup', { exact: true }));
+    await a.evaluate((node) => { node.focus(); node.setSelectionRange(17, 17); });
+    const typing = page.keyboard.type(' chance at the open because of news that came late', { delay: 75 });
+    await page.waitForTimeout(500);
+    await b.fill('First long\nSecond');
+    await typing;
+    const wanted = 'First long\nSecond chance at the open because of news that came late';
+    for (const field of [a, b]) await eventually(async () => assert.equal(await field.inputValue(), wanted));
+    assert.equal(await a.evaluate((node) => node.selectionStart), wanted.length);
+    await flush(page);
+    assert.equal((await recorded(page))[0].setup, wanted);
   },
 
   async 'a failed save says so and can be tried again'() {
@@ -435,6 +502,8 @@ const tests = {
     }
 
     // Every address given out is taken back.
+    // A thumbnail is given its address once it is seen, which may be a moment after it is there.
+    await page.waitForFunction(() => [...document.querySelectorAll('.gallery-image')].every((img) => img.src));
     const left = await page.evaluate(async () => {
       const src = [...document.querySelectorAll('.gallery-image')].map((img) => img.src);
       part.destroy();

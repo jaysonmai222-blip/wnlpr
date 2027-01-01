@@ -151,6 +151,9 @@ async function visit(page, address = '/blank') {
   return page;
 }
 
+/** The same browser on a page of the tests again. */
+const visitAgain = (page) => visit(page);
+
 async function device() {
   const made = await browser.newContext();
   contexts.push(made);
@@ -1189,6 +1192,371 @@ const tests = {
     }
     assert.equal(all.images.length, 2);
     for (const { id } of all.images) assert.ok(words.includes(`[${id}]`), 'an image is off the page');
+  },
+
+  // ---------- The first time in a browser, and what may go wrong in a round ----------
+
+  async 'a browser that is new to an account says so until all is here, keeps what has come, and is then the same'() {
+    const email = newEmail();
+    const a = await device();
+    await signUp(a, email);
+    await sync(a);
+    const many = 230; // more than one answer holds
+    const ids = await a.evaluate(async (count) => {
+      const { addDays } = await import('/js/data/dates.js');
+      const day = await journals.create({ date: '2024-01-01' });
+      const trade = await trades.create(day.id, { pnlCents: 100 });
+      await database.write(['journals', 'trades'], async (store) => {
+        for (let i = 1; i < count; i += 1) {
+          await database.ask(store('journals').put({ ...day, id: `day${i}`, date: addDays('2024-01-01', i), page: [{ text: `words ${i}` }] }));
+          await database.ask(store('trades').put({ ...trade, id: `trade${i}`, journalId: `day${i}` }));
+        }
+      });
+      // From before there was a page: what it shows are its own images.
+      const old = await images.add({ journalId: day.id, kind: 'premarket', file: await picture('green') });
+      await journals.update('day7', { page: null });
+      const own = await images.add({ journalId: 'day7', kind: 'premarket', file: await picture('red') });
+      await transactions.create({ type: 'expense', amountCents: 900, date: '2024-01-01', category: 'Resets' });
+      return { old: old.id, own: own.id };
+    }, many);
+    await sync(a);
+    // Written on later than its trades, a day comes after them in the order of the account.
+    await a.evaluate(() => database.write(['journals'], async (store) => {
+      for (const day of await database.ask(store('journals').getAll())) await database.ask(store('journals').put({ ...day, missed: 'later', updatedAt: day.updatedAt + 1 }));
+    }));
+    await sync(a);
+
+    const { page, errors } = await site({ width: 1280, height: 800 }, '#journal');
+    await page.waitForSelector('.journal-library:not([hidden])');
+    assert.match(await page.textContent('.journal-library'), /0 entries.*Nothing is written yet/); // a visitor: nobody's, and truly empty
+    let asked = 0;
+    let most = 3; // the two first questions, and one portion of days
+    await page.context().route('**/rest/v1/records*', (route) => { asked += 1; return asked > most ? route.abort() : route.continue(); });
+    await page.evaluate(() => { window.looks = []; new MutationObserver(() => looks.push(document.querySelector('.journal-library')?.innerText ?? '')).observe(document.body, { childList: true, subtree: true, characterData: true }); });
+    await page.evaluate(async ([e, p]) => { await (await import('/js/account/session.js')).signIn(e, p); }, [email, PASSWORD]);
+    const late = page.getByText('Your journal could not be brought in yet.');
+    await late.waitFor();
+    await page.waitForFunction(() => document.querySelectorAll('.journal-card[data-id]').length === 200);
+    const wall = await page.innerText('.journal-library');
+    assert.match(wall, /200 entries so far/);
+    assert.doesNotMatch(wall, /trades|recorded/i); // the days are here, their trades are not
+    const looks = await page.evaluate(() => window.looks);
+    assert.ok(looks.some((text) => /Bringing your journal in…/.test(text)), 'nothing was said at first');
+    assert.ok(!looks.some((text, i) => i > 0 && /Nothing is written yet/.test(text) && /Bringing|could not/.test(text)), 'said to be empty');
+    await shot(page, 'first-journal');
+    for (const [hash, some, none] of [['#calendar', /Your journal could not be brought in yet/, /No journals yet|Nothing recorded|no decided/],
+      ['#expenses', /Your records could not be brought in yet/, /\$0\.00|Nothing is written here yet|No trading results yet/],
+      ['#backtest', /Your backtests could not be brought in yet/, /Nothing is written yet|No results recorded|0 backtests/]]) {
+      await page.evaluate((to) => { location.hash = to; }, hash);
+      await page.getByText(/could not be brought in yet/).filter({ visible: true }).waitFor();
+      await page.waitForTimeout(400);
+      const text = await page.locator('.shell-main').innerText();
+      assert.match(text, some);
+      assert.doesNotMatch(text, none, hash);
+      await shot(page, `first-${hash.slice(1)}`);
+    }
+
+    // Meanwhile: here, a day on a date that has one, a day of its own, and one that had come is deleted
+    // before its trade was here; on the other device a day is written on, and one is made.
+    await page.evaluate(async () => {
+      const store = await import('/js/data/store.js');
+      const own = await store.journals.create({ date: '2024-04-09' }); // day99 is still to come
+      await store.journals.update(own.id, { page: [{ text: 'mine too' }] });
+      await store.journals.create({ date: '2026-01-01' });
+      await store.journals.remove('day3');
+    });
+    await a.evaluate(async () => {
+      await journals.update('day5', { page: [{ text: 'written meanwhile' }] });
+      await trades.create('day5', { instrument: 'NEW' });
+      await journals.remove('day6');
+      await makeMore();
+      async function makeMore() { const { id } = await journals.create({ date: '2026-01-02' }); await trades.create(id, {}); }
+    });
+    await sync(a);
+    const before = asked;
+    most = Infinity;
+    await visitAgain(page);
+    await sync(page);
+    assert.ok(asked - before < 20, `${asked - before} questions for the rest`);
+    await sync(a, page, a);
+    const all = await same(a, page);
+    assert.equal(all.journals.length, many + 2 - 2);
+    assert.equal(all.trades.length, many + 2 - 2);
+    const text = (date) => dayOf(a, date).then((day) => day.words);
+    assert.match(await text('2024-04-09'), /words 99/);
+    assert.match(await text('2024-04-09'), /mine too/);
+    assert.equal(await text('2024-01-06'), 'written meanwhile');
+    assert.deepEqual(all.images.map(({ id }) => id).sort(), [ids.old, ids.own].sort());
+    assert.equal(await page.evaluate(() => database.read(['meta'], async (store) => database.ask(store('meta').get('bringing')))), undefined);
+    await page.goto(`${SITE}/index.html#journal`);
+    await page.getByText(`${many} entries`, { exact: true }).waitFor();
+    assert.equal(await page.getByText(/Bringing your|could not be brought/).filter({ visible: true }).count(), 0);
+    assert.deepEqual(errors.filter((line) => !/Failed to load resource/.test(line)), []);
+  },
+
+  async 'a day from before there was a page that meets one begun here keeps its images'() {
+    const email = newEmail();
+    const a = await device();
+    await signUp(a, email);
+    const image = await a.evaluate(async () => {
+      const day = await journals.create({ date: '2024-01-01', notes: 'old notes' });
+      const { id } = await images.add({ journalId: day.id, kind: 'premarket', file: await picture('red') });
+      await database.write(['transactions'], async (store) => {
+        for (let i = 0; i < 210; i += 1) await database.ask(store('transactions').put({ id: `p${i}`, type: 'expense', amountCents: 1, date: '2024-01-01', category: 'Other', description: '', notes: '', createdAt: 1, updatedAt: 1 }));
+      });
+      return id;
+    });
+    await sync(a);
+    const b = await device();
+    await b.context().route('**/rest/v1/records*', (route) => route.abort());
+    await signIn(b, email);
+    await b.evaluate(async () => {
+      await syncing.sync();
+      const { id } = await journals.create({ date: '2024-01-01' });
+      await journals.update(id, { page: [{ text: 'begun on B' }] });
+    });
+    await b.context().unroute('**/rest/v1/records*');
+    await sync(b, a);
+    await same(a, b);
+    const { words } = await dayOf(a, '2024-01-01');
+    for (const part of ['old notes', 'begun on B', `[${image}]`]) assert.ok(words.includes(part), words);
+  },
+
+  async 'a browser from before, and an account with nothing in it, are never taken for new ones'() {
+    const { a } = await pair();
+    const standing = () => a.evaluate(async () => (await import('/js/data/arrival.js')).arrival());
+    assert.equal(await standing(), null); // empty, and known to be
+    await makeDay(a, '2026-12-10', 'here');
+    await sync(a);
+    await a.evaluate(() => database.writeQuietly(['meta'], (store) => database.ask(store('meta').delete('cursor')))); // as an update of the site does
+    assert.equal(await standing(), null);
+    const fresh = await device();
+    assert.equal(await fresh.evaluate(async () => (await import('/js/data/arrival.js')).arrival()), null); // a visitor
+  },
+
+  async 'an image put back while its deletion is under way keeps its file, or gets it again'() {
+    const { a, b, email } = await pair();
+    const day = await makeDay(a, '2026-12-10', 'chart');
+    await sync(a, b);
+    const file = async () => (await b.evaluate(async (id) => (await server.listImages()).has(id), day.image));
+    const putBack = () => b.evaluate(async (d) => {
+      const [image] = await images.list({ journalId: d.id });
+      await images.keep(image);
+    }, day);
+    // Before the file is asked to go: it is looked at once more, and stays.
+    const hold = async (pattern, method) => {
+      let release;
+      let reached;
+      const there = new Promise((resolve, reject) => { reached = resolve; setTimeout(reject, 10000, new Error(`nothing asked for ${pattern}`)); });
+      there.catch(() => {});
+      const held = new Promise((resolve) => { release = resolve; });
+      let isFirst = true;
+      const wait = async (route) => {
+        if (route.request().method() === method && isFirst) {
+          isFirst = false;
+          reached();
+          await held;
+        }
+        return route.fallback();
+      };
+      await a.context().route(pattern, wait);
+      return { there, release };
+    };
+    let held = await hold('**/rest/v1/records*store=eq.images*', 'GET');
+    await a.evaluate((d) => images.remove(d.image), day);
+    let sending = a.evaluate(() => syncing.sync());
+    await held.there;
+    await putBack();
+    await sync(b);
+    held.release();
+    await sending;
+    assert.equal(await file(), true, 'the file went');
+    await sync(a, b);
+    assert.equal((await same(a, b)).images.length, 1);
+
+    // While it is on its way out: the one who still has it gives it back.
+    held = await hold('**/storage/v1/object/images', 'DELETE');
+    await a.evaluate((d) => images.remove(d.image), day);
+    sending = a.evaluate(() => syncing.sync());
+    await held.there;
+    await putBack();
+    await sync(b);
+    const due = await b.evaluate(() => database.read(['meta'], async (store) => (await database.ask(store('meta').get('files'))).value - Date.now()));
+    assert.ok(due > 0 && due <= 60000, `looked at again in ${due} ms`);
+    held.release();
+    await sending;
+    assert.equal(await file(), false);
+    await sync(a);
+    const fresh = await device();
+    await signIn(fresh, email);
+    await sync(fresh); // without the image, and without trouble
+    await b.evaluate(() => database.writeQuietly(['meta'], (store) => database.ask(store('meta').put({ key: 'files', value: 1 }))));
+    await sync(b, a, fresh);
+    assert.equal(await file(), true);
+    assert.equal((await same(a, b, fresh)).images.length, 1);
+  },
+
+  async 'an image whose file is missing is no trouble, and is not asked for in every round'() {
+    const { a, b } = await pair();
+    await offline(b);
+    const day = await makeDay(a, '2026-12-10', 'chart');
+    await sync(a);
+    await a.evaluate((id) => server.dropImage(id), day.image);
+    await offline(b, false);
+    let asked = 0;
+    b.on('request', (request) => { if (/storage\/v1\/object\/authenticated/.test(request.url())) asked += 1; });
+    await sync(b, b, b);
+    assert.equal(asked, 1);
+    await a.evaluate((id) => images.update(id, { caption: 'changed' }), day.image);
+    await sync(a, b, b);
+    assert.equal(asked, 2, 'not asked for again after a change');
+    await b.evaluate((id) => database.writeQuietly(['waiting'], async (store) => database.ask(store('waiting').put({ ...await database.ask(store('waiting').get(id)), missing: Date.now() - 86400001 }))), day.image);
+    await sync(b);
+    assert.equal(asked, 3, 'not asked for again after a day');
+  },
+
+  async 'a session that only a slow clock takes for good is renewed, and one that is over is not'() {
+    const { a, b, email } = await pair();
+    const sign = (claims) => {
+      const text = [{ alg: 'HS256', typ: 'JWT' }, claims].map((part) => Buffer.from(JSON.stringify(part)).toString('base64url')).join('.');
+      return `${text}.${crypto.createHmac('sha256', 'super-secret-jwt-token-with-at-least-32-characters').update(text).digest('base64url')}`;
+    };
+    // Over for 200 s by the account's clock, and good for an hour by this one.
+    const age = async (page) => {
+      const now = Math.floor(Date.now() / 1000);
+      const old = JSON.parse(await page.evaluate(() => localStorage['aevum-session']));
+      const claims = JSON.parse(Buffer.from(old.access_token.split('.')[1], 'base64url'));
+      await page.evaluate((value) => { localStorage['aevum-session'] = value; },
+        JSON.stringify({ ...old, access_token: sign({ ...claims, iat: now - 3800, exp: now - 200 }), expires_at: now + 3600 }));
+    };
+    await age(a);
+    const day = await makeDay(a, '2026-12-10', 'by a slow clock');
+    await sync(a);
+    await age(a);
+    assert.ok(await a.evaluate(async (id) => (await server.fetchImage(id)).byteLength, day.image), 'images say it in another way');
+    await age(a);
+    await a.context().route('**/auth/v1/token*', (route) => route.abort());
+    const state = (page) => page.evaluate(async () => { await syncing.sync(); return syncing.getStatus().state; });
+    assert.equal(await state(a), 'offline');
+    await age(b); // and now one that the account has ended
+    const { said } = await direct('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password: PASSWORD } });
+    await direct('/auth/v1/logout?scope=global', { method: 'POST', token: said.access_token });
+    assert.equal(await state(b), 'signed-out');
+  },
+
+  async 'one image that cannot be sent or deleted holds up nothing else'() {
+    const { a, b } = await pair();
+    const first = await makeDay(a, '2026-12-09', 'to go', 'blue');
+    await sync(a, b);
+    const answer = (status) => (route) => (['POST', 'DELETE'].includes(route.request().method())
+      ? route.fulfill({ status, contentType: 'application/json', body: '{"message":"no"}' }) : route.continue());
+    const status = () => a.evaluate(async () => { await syncing.sync(); const { state, left } = syncing.getStatus(); return [state, left]; });
+    const more = (n) => a.evaluate(async (i) => {
+      await tags.add(`Tag ${i}`);
+      await transactions.create({ type: 'expense', amountCents: i, date: '2026-12-10', category: 'Other' });
+      await backtestBook.journals.create({});
+      await settings.update({ startingBalanceCents: i });
+    }, n);
+    const second = await makeDay(a, '2026-12-10', 'chart');
+    await more(1);
+    await a.context().route(`**/storage/v1/object/images/**/${second.image}`, answer(503));
+    assert.deepEqual(await status(), ['trouble', 1]);
+    await a.evaluate((id) => images.remove(id), first.image);
+    await more(2);
+    const refuse = answer(400);
+    await a.context().route('**/storage/v1/object/images', refuse);
+    assert.deepEqual(await status(), ['trouble', 2]);
+    await b.evaluate(() => syncing.sync());
+    const there = await b.evaluate(() => everything());
+    assert.deepEqual([there.transactions.length, there.backtests.length, there.settings[0].startingBalanceCents, there.tags.filter(({ name }) => /^Tag/.test(name)).length], [2, 2, 2, 2]);
+    await a.context().unroute('**/storage/v1/object/images', refuse);
+    await a.context().unroute(`**/storage/v1/object/images/**/${second.image}`);
+    await sync(a, b);
+    assert.equal((await same(a, b)).images.length, 1);
+    assert.deepEqual(await a.evaluate(async () => [...await server.listImages()]), [second.image]);
+  },
+
+  async 'a line sent half typed, whose answer is lost, does not stay beside the whole one'() {
+    for (const [isNew, isTaken] of [[false, true], [true, true], [false, false]]) {
+      const { a, b } = await pair();
+      const label = `${isNew ? 'new' : 'known'}, ${isTaken ? 'taken' : 'never there'}`;
+      const ids = await a.evaluate(async () => {
+        const day = await journals.create({ date: '2026-12-10' });
+        await journals.update(day.id, { page: [{ text: 'open' }] });
+        return { day: day.id, trade: (await trades.create(day.id, { notes: 'open' })).id };
+      });
+      if (!isNew) await sync(a, b);
+      const type = (page, text) => page.evaluate(async ([d, words]) => {
+        await journals.update(d.day, { page: [{ text: `open\n${words}` }] });
+        await trades.update(d.trade, { notes: `open\n${words}` });
+      }, [ids, text]);
+      if (isTaken) await a.context().route('**/rpc/push_records', async (route) => { await route.fetch(); await route.abort(); });
+      else await a.context().route('**/rpc/push_records', (route) => route.abort());
+      await type(a, 'I bought at the');
+      // Journals and trades go in pushes of their own, and each loses its answer.
+      await a.evaluate(() => syncing.sync());
+      if (isNew) await a.evaluate(() => syncing.sync());
+      await offline(a);
+      await a.context().unroute('**/rpc/push_records');
+      await type(a, 'I bought at the low of the day');
+      await sync(b);
+      await b.evaluate(async (d) => {
+        const { page: [{ text }] } = await journals.get(d.day);
+        await journals.update(d.day, { page: [{ text: `${text}\nfrom B` }] });
+      }, ids);
+      await sync(b);
+      await offline(a, false);
+      await sync(a, b);
+      await same(a, b);
+      const { words } = await dayOf(b, '2026-12-10');
+      assert.deepEqual(words.split('\n').sort(), ['from B', 'I bought at the low of the day', 'open'].sort(), label);
+    }
+  },
+
+  async 'what cannot be read is left at the account, and everything after it comes in'() {
+    const { a, b } = await pair();
+    const day = await makeDay(a, '2026-12-01', 'a real day');
+    await sync(a, b);
+    const token = await a.evaluate(() => JSON.parse(localStorage['aevum-session']).access_token);
+    const whole = { pnlCents: 100, page: [{ text: 'ok' }], sessions: [], instruments: [], notes: '', tags: [], premarket: {}, actual: {}, hypothetical: '', missed: '', violations: '', createdAt: 1, updatedAt: 1 };
+    const bad = [
+      ['journals', { ...whole, id: 'else', date: '2026-12-08' }], ['journals', 5], ['journals', 0], ['journals', ['x']], ['journals', { ...whole, date: null }], ['journals', { ...whole, date: '2026-13-45' }],
+      ['journals', { ...whole, date: '2026-11-01', page: 'hello' }], ['journals', { ...whole, date: '2026-11-02', page: [null] }], ['journals', { ...whole, date: '2026-11-03', pnlCents: '12.5x' }],
+      ['journals', { ...whole, date: '2026-11-04', tags: 'x' }], ['trades', { journalId: day.id, pnlCents: '5' }], ['trades', { order: 0 }], ['images', { kind: 'page' }],
+      ['transactions', { type: 'zzz', amountCents: '7', date: null }], ['tags', { key: 'other' }], ['settings', { startingBalanceCents: 'abc' }], ['backtests', { ...whole, date: 'soon' }],
+    ].map(([store, data], i) => ({ store, // z, so that no random id ever looks like one of these
+      id: `zbad${i}`, base: null, data: data?.constructor === Object ? { id: `zbad${i}`, ...data } : data }));
+    const good = [
+      // As an older version might have left it, and as a newer one might: fields missing, unknown or longer than can be typed.
+      { store: 'journals', id: 'bare', base: null, data: { id: 'bare', date: '2026-12-05' } },
+      { store: 'journals', id: 'long', base: null, data: { ...whole, id: 'long', date: '2026-12-06', tags: null, missed: 'm'.repeat(30000), later: { x: 1 }, page: [{ text: 'p'.repeat(250000) }] } },
+      { store: 'trades', id: 'few', base: null, data: { id: 'few', journalId: 'bare', pnlCents: 5 } },
+    ];
+    const { said, text } = await pushAs(token, [...bad, ...good]);
+    assert.equal(said.length, bad.length + good.length, text);
+    const warnings = [];
+    b.on('console', (message) => { if (/cannot be read/.test(message.text())) warnings.push(message.text()); });
+    await sync(b, b);
+    assert.equal(warnings.length, 1);
+    const all = await b.evaluate(() => everything());
+    assert.deepEqual(all.journals.map(({ id }) => id).sort(), [day.id, 'bare', 'long'].sort());
+    assert.deepEqual([all.trades.length, all.transactions.length, all.settings.length, all.backtests.length], [2, 0, 0, 0]);
+    assert.equal(all.journals.find(({ id }) => id === 'long').later.x, 1);
+    assert.equal((await b.evaluate(() => journals.list())).length, 3);
+    await b.evaluate(() => transactions.create({ type: 'expense', amountCents: 700, date: '2026-12-02', category: 'Resets' }));
+    await sync(b, a);
+    await same(a, b);
+    const { said: kept } = await direct('/rest/v1/records?select=id,data&id=like.zbad*', { token });
+    assert.deepEqual(kept.map(({ id, data }) => JSON.stringify([id, data])).length, bad.length);
+    for (const { id, data } of bad) assert.deepEqual(kept.find((row) => row.id === id).data, data);
+
+    // Put right by whoever made it, it comes in with what belongs to it.
+    const rev = said.find(({ id }) => id === 'zbad5').rev;
+    await pushAs(token, [{ store: 'trades', id: 'child', base: null, data: { id: 'child', journalId: 'zbad5' } }]);
+    await sync(a);
+    await pushAs(token, [{ store: 'journals', id: 'zbad5', base: rev, data: { ...whole, id: 'zbad5', date: '2026-12-20' } }]);
+    await sync(a, b);
+    assert.ok((await same(a, b)).trades.some(({ id }) => id === 'child'));
   },
 
   // ---------- The site itself, as a visitor meets it ----------

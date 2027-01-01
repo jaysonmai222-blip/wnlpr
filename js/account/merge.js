@@ -102,10 +102,10 @@ function pairUp(base, next) {
   return pairs;
 }
 
-/** What became of base: the lines of it that stay, and those added, each before a line of base. */
+/** What became of base: the lines of it that stay, as they are in next, and those added, each before a line of base. */
 function changesTo(base, next) {
   const pairs = pairUp(base, next);
-  const stays = new Set(pairs);
+  const stays = new Map(pairs.map((was, i) => [was, next[i]]));
   const added = Array.from({ length: base.length + 1 }, () => []);
   let at = 0;
   for (const [i, line] of next.entries()) {
@@ -118,16 +118,26 @@ function changesTo(base, next) {
   return { stays, added };
 }
 
-/** A line stays if neither took it away, and whatever either added is there; an edited line is both. */
-function mergeLines(base, kept, other) {
+/**
+ * A line stays if neither took it away, and whatever either added is there; an edited line is both.
+ * yields(line, was): whether what kept has in place of a line gives way, where other changed that one too.
+ */
+function mergeLines(base, kept, other, yields = () => false) {
   const [ours, theirs] = [changesTo(base, kept), changesTo(base, other)];
+  base.forEach((was, i) => {
+    if (!ours.stays.has(i) && !theirs.stays.has(i)) ours.added[i] = ours.added[i].filter((line) => !yields(line.key, was.key));
+  });
   const said = new Set(ours.added.flat().map(({ key }) => key.trim()));
   const isBlank = ({ key }) => !key.trim();
-  return ours.added.flatMap((lines, i) => [
-    ...lines,
-    ...theirs.added[i].filter((line) => (isBlank(line) ? !lines.some(isBlank) : !said.has(line.key.trim()))),
-    ...(i < base.length && ours.stays.has(i) && theirs.stays.has(i) ? [base[i]] : []),
-  ]);
+  return ours.added.flatMap((lines, i) => {
+    const more = theirs.added[i].filter((line) => (isBlank(line) ? !lines.some(isBlank) : !said.has(line.key.trim())));
+    // What other put above a line stays above it, also where kept has written on that line.
+    const isAbove = i < base.length && !ours.stays.has(i) && theirs.stays.has(i);
+    return [
+      ...(isAbove ? [...more, ...lines] : [...lines, ...more]),
+      ...(i < base.length && ours.stays.has(i) && theirs.stays.has(i) ? [{ ...base[i], at: ours.stays.get(i).at }] : []),
+    ];
+  });
 }
 
 const linesOf = (text) => (text ? text.split('\n').map((key) => ({ key })) : []);
@@ -148,9 +158,49 @@ export function mergePages(base, kept, other) {
   return page;
 }
 
-function mergeLists(base, kept, other) {
+/** Whether one is the other with something more, or less, in one place. */
+function isWording(one, other) {
+  const most = Math.min(one.length, other.length);
+  let begins = 0;
+  while (begins < most && one[begins] === other[begins]) begins += 1;
+  let ends = 0;
+  while (ends < most && one.at(-1 - ends) === other.at(-1 - ends)) ends += 1;
+  return begins + ends >= most;
+}
+
+/**
+ * The same for lines on a screen, each a text or { image }. from: for each line, which of mine it is, or
+ * -1 for one of theirs. yielding: of a line that both changed, only theirs stays, if mine is no more
+ * than an earlier or later wording of it.
+ */
+export function weave(base, mine, theirs, { yielding = false } = {}) {
+  const [was, own, other] = [base, mine, theirs].map((lines) => lines.map((line, i) => ({
+    key: line.image ? `\0${line.image}` : line, line, at: lines === mine ? i : -1,
+  })));
+  const woven = mergeLines(was, own, other, yielding ? isWording : undefined);
+  return { lines: woven.map(({ line }) => line), from: woven.map(({ at }) => at) };
+}
+
+export function mergeLists(base, kept, other) {
   const [was, there] = [new Set(base), new Set(other)];
   return [...new Set([...kept.filter((each) => there.has(each) || !was.has(each)), ...other.filter((each) => !was.has(each))])].slice(0, 100);
+}
+
+/**
+ * Part of a record (given), put together with the record as it is stored now. seen: what was known to be
+ * stored when given was written. Only pages, texts and lists can be had from both; the rest is as given.
+ */
+export function mergeWritten(seen, given, now, isText = false) {
+  const next = { ...given };
+  for (const [key, mine] of Object.entries(given)) {
+    const [was, theirs] = [seen[key], now[key]];
+    if (was == null || mine == null || theirs == null || same(theirs, was) || same(theirs, mine)) continue;
+    if (key === 'page') next.page = mergePages(was, mine, theirs);
+    else if (LISTS.includes(key)) next[key] = mergeLists(was, mine, theirs);
+    else if (GROUPS.includes(key)) next[key] = mergeWritten(was, mine, theirs, true);
+    else if (isText || WRITTEN.has(key)) next[key] = mergeTexts(was, mine, theirs);
+  }
+  return next;
 }
 
 /**

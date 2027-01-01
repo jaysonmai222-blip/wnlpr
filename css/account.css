@@ -51,10 +51,10 @@
 @media (max-width: 600px) { .shell-header .account-link { font-size: .875rem; letter-spacing: .02em; } }
 /* The words for trouble are longer than "Account", and stay on the line of the name: where it is
    narrow a part of them, and then the word beside the arrow back, is left to be heard only. */
-@media (max-width: 1100px) {
+@media (max-width: 1160px) {
   .shell-header .account-rest { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
-@media (max-width: 400px), (min-width: 861px) and (max-width: 1000px) {
+@media (max-width: 400px), (min-width: 861px) and (max-width: 1060px) {
   .shell-header:has(.is-wrong) { column-gap: 16px; }
   .shell-header:has(.is-wrong) .shell-back > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }

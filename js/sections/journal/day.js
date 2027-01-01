@@ -3,6 +3,7 @@
 
 import { formatDate } from '../../data/dates.js';
 import { editMoney, formatMoney, parseMoney } from '../../data/money.js';
+import { arrival } from '../../data/arrival.js';
 import { dayResult } from '../../data/results.js';
 import { isVisitor } from '../../data/whose.js';
 import { ARROW, drawing } from '../../marks.js';
@@ -71,9 +72,13 @@ export function createOffer({ book: { journals, words }, date, back, onCreated }
     }
     onCreated();
   }, { kind: 'solid' });
+  const said = el('p', { class: 'ui-text' }, 'This day has no journal yet.');
+  arrival().then((state) => {
+    if (state) said.textContent = 'The journal of this day is not here yet, if there is one. What you write now is put together with it.';
+  }, () => {});
   return {
     node: el('div', { class: 'journal-day' }, backLink(back, words.all), el('header', { class: 'journal-day-head' }, heading.node),
-      el('div', { class: 'journal-offer' }, el('p', { class: 'ui-text' }, 'This day has no journal yet.'), begin)),
+      el('div', { class: 'journal-offer' }, said, begin)),
     key: date,
     focus: () => heading.node.focus({ preventScroll: true }),
     destroy() {},
@@ -125,14 +130,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     }
   }
 
-  let seen = first.page; // the stored page that the sheet has taken in
-  const autosave = createAutosave({
-    async save(patch) {
-      await journals.update(id, patch, { seen });
-      if (patch.page) seen = patch.page; // more may have been stored: the sheet has not shown it yet
-    },
-    onState,
-  });
+  const autosave = createAutosave({ save: (patch, seen) => journals.update(id, patch, { seen }), onState });
 
   // ---------- Fields ----------
 
@@ -161,15 +159,11 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     return own;
   }
 
-  const long = (label, path, options) => bound(label, textarea({ ...options }), path);
+  // Texts and lists that another tab or device may be writing on too.
+  const long = (label, path, options) => autosave.bind(field(label, textarea({ ...options })), path, { value: first[path] });
 
   function listed(part, key) {
-    let known = JSON.stringify(first[key]);
-    held.push((record) => {
-      const next = JSON.stringify(record[key]);
-      if (next !== known) part.set(record[key]);
-      known = next;
-    });
+    autosave.list(key, first[key], part.set);
     return part.node;
   }
 
@@ -190,9 +184,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     value: blocks,
     onchange: (next, pause) => autosave.set('page', next, pause),
   });
-  held.push(async (record) => {
-    if (record.page && await page.set(record.page)) seen = record.page;
-  });
+  autosave.hold('page', { base: blocks, value: page.value, take: page.keepUp });
 
   // ---------- The date ----------
 
@@ -255,6 +247,8 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
   const sumLabel = el('span', { class: 'ui-label', id: `journal-sum-${made}` }, words.pnl);
   sum.setAttribute('aria-labelledby', sumLabel.id);
   const added = el('div', { class: 'ui-field' }, sumLabel, sum, from, kept);
+  const until = el('p', { class: 'ui-hint', hidden: true }); // how long the figure typed for the day counts
+  byHand.control.addEventListener('blur', plan); // the field was kept in place while it was being written in
 
   function showResult(deals) {
     const now = dayResult(journal, deals);
@@ -267,7 +261,9 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
 
     const summed = now.source === 'trades';
     added.hidden = !summed;
-    byHand.node.hidden = summed;
+    byHand.node.hidden = summed && document.activeElement !== byHand.control; // emptied to be typed anew
+    until.hidden = now.source !== 'manual' || !now.tradeCount;
+    until.textContent = until.hidden ? '' : `This counts until every trade has a P&L. Then the trades’ sum does. Now: ${withoutPnl(now)}.`;
     if (!summed) return;
     const counted = now.tradeCount - now.unrecorded;
     sum.textContent = money || 'Not recorded';
@@ -284,6 +280,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     clearTimeout(timer);
     timer = 0;
     const mine = ++turn;
+    const { edition } = autosave;
     let next;
     let deals;
     try {
@@ -299,6 +296,10 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     }
     moved(next);
     showResult(deals);
+    if (!autosave.take(next, edition)) {
+      plan();
+      return;
+    }
     // While something is still on its way to the store, the page is newer than what was read.
     if (state === 'saved') for (const take of held) take(next);
   }
@@ -424,7 +425,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     page.node,
     el('section', { class: 'journal-section journal-overview', 'aria-labelledby': label },
       el('h2', { class: 'journal-heading', id: label }, words.done),
-      el('div', { class: 'journal-overview-facts' }, byHand.node, added),
+      el('div', { class: 'journal-overview-facts' }, byHand.node, until, added),
       el('div', { class: 'journal-overview-trades' },
         el('p', { class: 'ui-hint' }, words.addUp), deals.node)),
     more,

@@ -1,17 +1,60 @@
 // Writing that saves itself. A form gathers what has changed and stores only that, so
 // nothing already recorded is ever written over with something older.
 
+import { mergeLists, weave } from '../../account/merge.js';
+import { follow } from './lines.js';
+
 const PAUSE = 500; // ms after the last keystroke
 const LATEST = 2000; // ms after the first one not stored yet, however long the typing goes on
+const LATER = 500; // ms until something from elsewhere that could not be shown yet is tried again
+export const STILL = 4000; // ms without a keystroke, after which also the line someone is on may change
 const COMPOSING = ['compositionstart', 'compositionend'];
 
+const read = (record, path) => path.split('.').reduce((from, key) => from?.[key], record);
+
+/** A text area on which others may be writing too: what part of hold() is for the page. */
+function linesIn(control) {
+  let typed = 0;
+  control.addEventListener('input', () => { typed = Date.now(); });
+  const placeOf = (at) => {
+    const before = control.value.slice(0, at).split('\n');
+    return { line: before.length - 1, offset: before.at(-1).length };
+  };
+  return {
+    value: () => control.value,
+    take(base, theirs) {
+      const own = control.value.split('\n');
+      const woven = weave(base.split('\n'), own, theirs ? theirs.split('\n') : []);
+      const places = document.activeElement === control
+        ? [control.selectionStart, control.selectionEnd].map(placeOf) : [];
+      if (places.length && Date.now() - typed < STILL && !woven.from.includes(places[1].line)) return false;
+      const text = woven.lines.join('\n');
+      if (text === control.value) return true;
+      const { scrollTop, selectionDirection } = control;
+      control.value = text;
+      if (places.length) {
+        const [start, end] = places.map((place) => follow(place, own, woven))
+          .map(({ line, offset }) => woven.lines.slice(0, line).reduce((sum, { length }) => sum + length + 1, offset));
+        control.setSelectionRange(start, end, selectionDirection);
+      }
+      control.scrollTop = scrollTop;
+      return true;
+    },
+  };
+}
+
 /**
- * save(patch) stores a partial record and returns a promise.
+ * save(patch, seen) stores a partial record and returns a promise of the whole one as it is stored then.
+ * seen: for what is held (below), what the patch was written on; the store needs it to keep what others
+ * have written meanwhile.
  * onState('waiting' | 'saving' | 'saved' | 'error', error) tells the page how it stands.
  *
  * bind(field, 'notes') or bind(field, 'premarket.bias', { parse }): field is what field() in
  * js/ui.js returned. parse(text) may throw; its message is shown at the field, what was
  * recorded before stays, and the rest of the form still saves.
+ * With `value`, what is stored in it now, the field is a text area that is also followed: what others write
+ * appears in it line by line, without touching the line being typed. list(path, value, show) does that
+ * for a list, and hold(path, part) for anything else. take(record) hands in what is stored now.
  * set(path, value) is for anything that is not a text control. flush() saves now, and
  * resolves to true if everything on the page is stored.
  */
@@ -25,9 +68,19 @@ export function createAutosave({ save, onState = () => {} }) {
   let failed = false;
   const wrong = new Map(); // path -> field, where what is typed cannot be stored
 
+  // What others may be writing on too: path -> { base, value(), take(base, theirs) }. base is the stored value
+  // that what is on the page was written on, so it changes only when something of the store's is shown, or
+  // when a save has gone through: then it is what was sent, and not what the store made of that, which
+  // the page has not shown yet.
+  const held = new Map();
+  let edition = 0; // saves that went through; a record read before the last of them is too old to show
+  let waiting = 0;
+  let over = false;
+
   const isEmpty = () => Object.keys(patch).length === 0;
 
   function set(path, value, pause = 0) {
+    held.get(path)?.wrote?.(value);
     const [group, key] = path.split('.');
     if (key) patch[group] = { ...patch[group], [key]: value };
     else patch[group] = value;
@@ -58,8 +111,55 @@ export function createAutosave({ save, onState = () => {} }) {
     }
   }
 
-  function bind(field, path, { parse = (text) => text } = {}) {
+  /** part.take(base, theirs) puts in what changed from one to the other, or returns false if that has to wait. */
+  function hold(path, part) {
+    held.set(path, part);
+  }
+
+  function list(path, base, show) {
+    let own = base;
+    hold(path, {
+      base,
+      value: () => own,
+      wrote: (value) => { own = value; },
+      take(was, theirs) {
+        own = mergeLists(was, own, theirs);
+        show(own);
+      },
+    });
+  }
+
+  /**
+   * What is stored now, if it was read at `at`. Returns false if something was saved here since, and it has
+   * to be read again. Whatever cannot be shown at this moment is tried again by itself.
+   */
+  function take(record, at = edition, { own = false } = {}) {
+    if (at !== edition) return false;
+    clearTimeout(waiting);
+    if (over) return true;
+    let all = !composing && (own || !running); // what is being stored right now may or may not be in it
+    if (all) {
+      for (const [path, part] of held) {
+        const theirs = read(record, path);
+        if (theirs == null || JSON.stringify(theirs) === JSON.stringify(part.base)) continue;
+        if (part.take(part.base, theirs) === false) {
+          all = false;
+          continue;
+        }
+        part.base = theirs;
+        if (read(patch, path) !== undefined) set(path, part.value(), PAUSE); // it was written on the old one
+      }
+    }
+    if (!all) waiting = setTimeout(() => take(record, at), LATER);
+    return true;
+  }
+
+  function bind(field, path, { parse = (text) => text, value: stored } = {}) {
     const { control } = field;
+    if (stored !== undefined) {
+      control.value = stored;
+      hold(path, { base: stored, ...linesIn(control) });
+    }
     control.addEventListener(control.localName === 'select' || control.type === 'date' ? 'change' : 'input', () => {
       let value;
       try {
@@ -94,13 +194,26 @@ export function createAutosave({ save, onState = () => {} }) {
     return merged;
   }
 
+  /** From each part held that is in the patch, its base, in the shape of the patch. */
+  function seenBy(sending) {
+    const seen = {};
+    for (const [path, { base }] of held) {
+      if (read(sending, path) === undefined) continue;
+      const [group, key] = path.split('.');
+      if (key) seen[group] = { ...seen[group], [key]: base };
+      else seen[group] = base;
+    }
+    return seen;
+  }
+
   async function saveOnce() {
     const sending = patch;
     patch = {};
     first = null;
     onState('saving');
+    let stored;
     try {
-      await save(sending);
+      stored = await save(sending, seenBy(sending));
       failed = false;
     } catch (error) {
       patch = merge(sending, patch); // kept, and tried again with the next change
@@ -108,7 +221,11 @@ export function createAutosave({ save, onState = () => {} }) {
       const field = error.field && [...wrong].find(([path]) => path === error.field)?.[1];
       field?.setError(error.message);
       onState('error', error);
+      return;
     }
+    edition += 1;
+    for (const [path, part] of held) part.base = read(sending, path) ?? part.base;
+    if (stored) take(stored, edition, { own: true });
   }
 
   /** One save after the other. What is typed meanwhile keeps its own pause, unless all of it is wanted now. */
@@ -144,13 +261,16 @@ export function createAutosave({ save, onState = () => {} }) {
   for (const type of COMPOSING) document.addEventListener(type, compose);
 
   function destroy() {
+    over = true;
+    clearTimeout(waiting);
     flush();
     document.removeEventListener('visibilitychange', hide);
     removeEventListener('pagehide', flush);
     for (const type of COMPOSING) document.removeEventListener(type, compose);
   }
 
-  return { bind, set, flush, destroy, get invalid() { return wrong.size > 0; },
+  return { bind, hold, list, set, take, flush, destroy, get invalid() { return wrong.size > 0; },
+    get edition() { return edition; },
     /** Something typed here is not in the store yet. */
     get pending() { return wrong.size > 0 || running !== null || !isEmpty(); } };
 }
