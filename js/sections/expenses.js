@@ -10,24 +10,34 @@ import { totals } from '../data/results.js';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, subscribe, transactions } from '../data/store.js';
 import { button, confirm, confirmLoss, createReader, el, emptyState, field, input, notify, openDialog, setText, textarea, useStyles } from '../app/ui.js';
 import { createPerformance } from './expenses/performance.js';
-import { count } from './journal/wording.js';
+import { count, fold } from './journal/wording.js';
 
 const CATEGORIES = { expense: EXPENSE_CATEGORIES, income: INCOME_CATEGORIES };
 const WORDS = { expense: 'Expense', income: 'Income' };
 const LONG_AMOUNT = 13; // characters; longer ones get a line of their own on phones
 
-const NO_FILTERS = { kind: 'all', from: '', to: '' };
+const NO_FILTERS = { kind: 'all', from: '', to: '', words: '' };
 // Outside the section, so the choices are still there after a look at another page.
 let filters = { ...NO_FILTERS };
 let order = 'newest';
 
 const signed = ({ type, amountCents }) => formatMoney(type === 'expense' ? -amountCents : amountCents, { sign: true });
 
-// 'all', 'expense', 'income', or a category under its type: 'Other' is in both.
-function matches({ type, category, date }, { kind, from, to }) {
-  return (kind === 'all' || kind === type || kind === `${type}:${category}`)
-    && (!from || date >= from) && (!to || date <= to);
+/** Every word must be there, in the description, the category or the notes. */
+function says({ description, category, notes }, words) {
+  if (!words) return true;
+  const text = fold([description, category, notes].join('\n'));
+  return fold(words).split(/\s+/).every((word) => text.includes(word));
 }
+
+// 'all', 'expense', 'income', or a category under its type: 'Other' is in both.
+function matches(record, { kind, from, to, words }) {
+  const { type, category, date } = record;
+  return (kind === 'all' || kind === type || kind === `${type}:${category}`)
+    && (!from || date >= from) && (!to || date <= to) && says(record, words);
+}
+/** Whether one of the filters is set, the words apart. */
+const isNarrowed = ({ kind, from, to }) => kind !== 'all' || Boolean(from || to);
 
 /**
  * The sheet for a new record, or for `record` when it is being edited. like: one that a new record is to
@@ -241,6 +251,7 @@ export function createSection({ body }) {
   let standing = null; // whether they are all here: see arrival()
   let gone = false;
   let closeForm = null;
+  let arrived = null; // just saved, and not yet seen in the list
   const rows = new Map();
 
   // ---------- The parts ----------
@@ -254,7 +265,8 @@ export function createSection({ body }) {
       onclose: () => { closeForm = null; },
       onsaved: (saved) => {
         if (gone) return;
-        if (!matches(saved, filters)) tellHidden(saved, more);
+        if (matches(saved, filters)) arrived = saved;
+        else tellHidden(saved, more);
         if (document.activeElement === document.body) heading.focus({ preventScroll: true });
         refresh();
       },
@@ -266,18 +278,23 @@ export function createSection({ body }) {
   const hidden = el('p', { class: 'ui-text expenses-hidden', hidden: true }, hiddenText,
     button('Show', () => {
       const { id } = hidden.dataset;
-      clearFilters();
-      const line = rows.get(id)?.node;
-      line?.scrollIntoView({ block: 'center' });
-      line?.querySelector('[data-action="edit"]').focus({ preventScroll: true });
-    }, { kind: 'quiet', 'aria-label': 'Show it, and clear the filters' }));
-  function tellHidden({ id, type, description }, { record, like }) {
+      showAll();
+      goTo(id);
+    }, { kind: 'quiet', 'aria-label': 'Show it, and clear the search and the filters' }));
+  function goTo(id) {
+    const line = rows.get(id)?.node;
+    line?.scrollIntoView({ block: 'center' });
+    line?.querySelector('[data-action="edit"]').focus({ preventScroll: true });
+  }
+  function tellHidden(saved, { record, like }) {
+    const { id, type, description } = saved;
+    const what = says(saved, filters.words) ? 'filter' : 'search';
     hidden.dataset.id = id;
-    hiddenText.textContent = `“${description}” is saved, but the filter hides it.`;
+    hiddenText.textContent = `“${description}” is saved, but the ${what} hides it.`;
     hidden.hidden = false;
     if (record || like) filterBar.after(hidden);
     else head.after(hidden);
-    notify(`The ${WORDS[type].toLowerCase()} is saved, but the filter hides it.`);
+    notify(`The ${WORDS[type].toLowerCase()} is saved, but the ${what} hides it.`);
   }
 
   const summary = createTotals('expenses-totals', ['Total spent', 'Total earned', 'Net balance']);
@@ -300,18 +317,32 @@ export function createSection({ body }) {
   const clear = button('Clear filters', clearFilters, { kind: 'quiet', class: 'ui-button is-quiet expenses-clear' });
   const filterBar = el('div', { class: 'expenses-filters', id: 'expenses-filters', role: 'group', 'aria-label': 'Filter and order' },
     kind.node, from.node, to.node, sort.node, clear);
+  const words = input({
+    type: 'search', class: 'expenses-search-words', placeholder: 'Find an entry', 'aria-label': 'Find an entry',
+    enterKeyHint: 'search', spellcheck: false, 'data-browse': true, oninput: filter, onkeydown: leaveWords,
+  });
+  const clearWords = button('Clear', forgetWords, { kind: 'quiet', 'aria-label': 'Clear the search', 'data-browse': true });
+  const search = el('div', { class: 'expenses-search', role: 'search', 'aria-label': 'Find an entry' }, words, clearWords);
   // Phones only: there the filters would push the ledger off the screen.
   const toggle = button('Filter', () => unfold(toggle.getAttribute('aria-expanded') !== 'true'), {
     kind: 'quiet', class: 'ui-button is-quiet expenses-toggle', 'aria-controls': 'expenses-filters', 'data-browse': true,
   });
 
   const trading = createPerformance();
+  const tradingHeading = trading.node.querySelector('h2');
+  tradingHeading.tabIndex = -1;
+  // The history can be long, and what follows it would be far away.
+  const jump = button('See Trading performance', () => {
+    trading.node.scrollIntoView({ block: 'start' });
+    tradingHeading.focus({ preventScroll: true });
+  }, { kind: 'quiet', 'data-browse': true });
   const account = el('div', { class: 'expenses-account', hidden: true },
     el('section', { 'aria-label': 'Totals' }, summary.node),
-    trading.node,
+    el('div', { class: 'expenses-aside' }, el('p', {}, 'Journal results are not counted in the totals or the history.'), jump),
     el('section', { class: 'expenses-history', 'aria-label': 'History' },
-      el('div', { class: 'expenses-history-head' }, heading, tally, toggle),
-      filterBar, filtered.node, ledger, state));
+      el('div', { class: 'expenses-history-head' }, heading, tally, toggle, search),
+      filterBar, filtered.node, ledger, state),
+    trading.node);
   const problem = el('div');
   const coming = el('p', { class: 'ui-text expenses-coming', role: 'status', hidden: true });
   const head = el('header', { class: 'expenses-head' },
@@ -320,8 +351,7 @@ export function createSection({ body }) {
       button('ADD EXPENSE', () => open('expense'), { kind: 'solid' }),
       button('ADD INCOME', () => open('income'))));
   const root = el('div', { class: 'expenses' },
-    head, problem, coming, account,
-    el('p', { class: 'expenses-aside' }, 'Journal results are not counted in the totals or the history.'));
+    head, problem, coming, account);
 
   // ---------- Filters ----------
 
@@ -335,6 +365,7 @@ export function createSection({ body }) {
     from.control.value = filters.from;
     to.control.value = filters.to;
     sort.control.value = order;
+    words.value = filters.words;
   }
 
   // A year still being typed passes through 0002 and 0020; no date is taken from that.
@@ -353,19 +384,39 @@ export function createSection({ body }) {
 
   function filter() {
     const [first, last] = checkDates();
-    filters = { kind: kind.control.value, from: first, to: last };
+    filters = { kind: kind.control.value, from: first, to: last, words: words.value.trim() };
     order = sort.control.value;
     hidden.hidden ||= matches(all.find(({ id }) => id === hidden.dataset.id) ?? {}, filters);
     render();
   }
 
+  /** The words stay: they have a button of their own. */
   function clearFilters() {
-    filters = { ...NO_FILTERS };
+    filters = { ...NO_FILTERS, words: filters.words };
     showFilters();
-    checkDates();
-    hidden.hidden = true;
-    render();
+    filter();
     heading.focus({ preventScroll: true }); // the button that was pressed is gone
+  }
+
+  function showAll() {
+    words.value = '';
+    filters = { ...NO_FILTERS };
+    clearFilters();
+  }
+
+  function forgetWords() {
+    words.value = '';
+    filter();
+    words.focus({ preventScroll: true });
+  }
+
+  function leaveWords(event) {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      if (words.value) forgetWords();
+      else words.blur();
+    } else if (event.key === 'Enter' && matchMedia('(pointer: coarse)').matches) words.blur(); // puts the keyboard of a phone away
   }
 
   // ---------- The ledger ----------
@@ -400,9 +451,23 @@ export function createSection({ body }) {
     }
   }
 
+  function nothingFound() {
+    if (!filters.words) return 'Nothing matches these filters.';
+    return `Nothing matches “${filters.words}”${isNarrowed(filters) ? ' with these filters' : ''}.`;
+  }
+
+  /** A new entry with an older date, or one repeated from far down, would land out of sight. */
+  function showArrived() {
+    const found = arrived && all.find(({ id, updatedAt }) => id === arrived.id && updatedAt >= arrived.updatedAt);
+    if (!found) return;
+    arrived = null;
+    const box = rows.get(found.id)?.node.getBoundingClientRect();
+    if (box?.height && (box.top < 0 || box.bottom > innerHeight)) goTo(found.id);
+  }
+
   function render() {
     if (!all) return;
-    const isFiltered = Object.keys(NO_FILTERS).some((key) => filters[key] !== NO_FILTERS[key]);
+    const isFiltered = isNarrowed(filters) || Boolean(filters.words);
     const shown = isFiltered ? all.filter((record) => matches(record, filters)) : [...all];
     if (order === 'oldest') shown.reverse();
     const entries = count(all.length, 'entry', 'entries');
@@ -410,6 +475,7 @@ export function createSection({ body }) {
     summary.fill(all, !standing);
     setText(coming, standing ? arrivalWords(standing, 'records') : '');
     coming.hidden = !standing;
+    jump.hidden = Boolean(standing);
     trading.node.hidden = Boolean(standing); // a curve of some of the days would be another curve
     filtered.fill(shown, !standing);
     filtered.node.hidden = !isFiltered || !shown.length;
@@ -417,14 +483,16 @@ export function createSection({ body }) {
     tally.hidden = !all.length;
     toggle.hidden = !all.length;
     filterBar.hidden = !all.length;
-    clear.hidden = !isFiltered && !from.control.value && !to.control.value;
+    search.hidden = !all.length;
+    clearWords.hidden = !words.value;
+    clear.hidden = !isNarrowed(filters) && !from.control.value && !to.control.value;
 
     // One width for all the amounts, so that they stand under each other.
     ledger.style.setProperty('--amount', `${shown.reduce((most, record) => Math.max(most, signed(record).length), 0)}ch`);
     arrange(shown);
     ledger.hidden = !shown.length;
     if (shown.length) state.replaceChildren();
-    else if (all.length) state.replaceChildren(emptyState('Nothing matches these filters.', null, button('Show everything', clearFilters)));
+    else if (all.length) state.replaceChildren(emptyState(nothingFound(), null, button('Show everything', showAll, { 'data-browse': true })));
     else if (standing) state.replaceChildren(); // said above
     else state.replaceChildren(emptyState('Nothing is written here yet.', 'Fees, subscriptions and payouts appear here once you add them.'));
   }
@@ -474,11 +542,12 @@ export function createSection({ body }) {
       problem.replaceChildren();
       account.hidden = false;
       render();
+      showArrived();
     },
   });
 
   showFilters();
-  unfold(Object.values(filters).some((value) => value && value !== 'all'));
+  unfold(isNarrowed(filters));
   root.style.visibility = 'hidden'; // rather than a moment of bare text
   Promise.all(['expenses', 'performance'].map(useStyles)).then(() => { root.style.visibility = ''; });
   body.append(root);

@@ -16,7 +16,7 @@ const wrong = [];
 const scripts = list('js').filter((name) => name.endsWith('.js'));
 const own = scripts.filter((name) => !name.startsWith('js/vendor/'));
 const code = new Map(own.map((name) => [name, read(name)]));
-const pages = ['index.html', 'privacy.html'].map(read).join('\n');
+const pages = ['index.html', 'privacy.html', '404.html'].map(read).join('\n');
 
 // ---------- Imports ----------
 

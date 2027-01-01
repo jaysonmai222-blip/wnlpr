@@ -14,7 +14,7 @@ PICTURES=/some/folder node tests/status.test.cjs     leaves pictures there (acco
 
 | File | What it covers |
 | --- | --- |
-| `platform` | The whole way through with nothing replaced, the privacy page, what Safari 15.4 can read, the security policy |
+| `platform` | The whole way through with nothing replaced, the privacy page, the link preview, icons and lost addresses, what Safari 15.4 can read, the security policy |
 | `entrance` | The tree, ENTER, the descent, signing up from there |
 | `navigation` | From the dashboard to a section and back, addresses, Back and Forward |
 | `ui` | Dialogs, notices, images in full, printing, titles, what is fetched ahead |

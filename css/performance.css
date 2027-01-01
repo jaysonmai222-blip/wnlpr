@@ -23,8 +23,32 @@
 .performance [data-tone="loss"] { color: var(--loss); }
 .performance-value[data-tone="none"] { color: var(--flat); font-size: 1.125rem; line-height: 1.65; }
 .performance-note { color: var(--flat); font-size: .8125rem; line-height: 1.4; text-wrap: balance; }
-.performance-figures.is-ratios { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-top: 1.25rem; border-top: 1px solid var(--line-soft); }
+.performance-figures.is-ratios { padding-top: 1.25rem; border-top: 1px solid var(--line-soft); }
 .performance .performance-left { margin-top: 1rem; color: var(--flat); font-size: .8125rem; }
+
+/* ---------- By tag, session, instrument or weekday ---------- */
+
+.performance-breakdown { container-type: inline-size; margin-top: .5rem; }
+.performance-breakdown > summary { width: fit-content; padding-block: .75rem; color: var(--ink-soft); font-size: .9375rem; cursor: pointer; }
+.performance-breakdown > summary:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+@media (hover: hover) { .performance-breakdown > summary:hover { color: var(--ink); } }
+.performance-groups { border-top: 1px solid var(--line-soft); list-style: none; }
+.performance-groups > li {
+  display: grid;
+  grid-template: "name detail sum" / minmax(0, 2fr) minmax(0, 3fr) minmax(9rem, max-content);
+  align-items: baseline;
+  gap: 0 1rem;
+  padding-block: .6rem;
+  border-bottom: 1px solid var(--line-soft);
+}
+.performance-group { grid-area: name; overflow-wrap: anywhere; }
+.performance-sum { grid-area: sum; text-align: right; white-space: nowrap; }
+.performance-detail { grid-area: detail; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 1rem; color: var(--flat); font-size: .8125rem; }
+/* Two lines where there is no room for one, large text included. */
+@container (max-width: 44rem) {
+  .performance-groups > li { grid-template: "name sum" "detail detail" / minmax(0, 1fr) auto; }
+  .performance-detail { display: flex; flex-wrap: wrap; }
+}
 
 /* ---------- The curve ---------- */
 
@@ -70,7 +94,7 @@
 @media (max-width: 600px) {
   .performance { margin-bottom: 36px; }
   /* A line for each, as the totals above: a long amount has the room it needs. */
-  .performance-figures, .performance-figures.is-ratios { grid-template-columns: minmax(0, 1fr); row-gap: 0; }
+  .performance-figures { grid-template-columns: minmax(0, 1fr); row-gap: 0; }
   .performance-figures > div, .performance-figures > div:first-child { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 1rem; padding: .6rem 0; border-left: 0; }
   .performance-figures > div + div { border-top: 1px solid var(--line-soft); }
   .performance-figures dt { font-size: .9375rem; }
@@ -80,6 +104,9 @@
   .performance .performance-balance { margin-left: -.4em; }
   .performance-ranges { justify-content: space-between; gap: 0; }
 }
+
+/* Folded away, it has nothing to say on paper. */
+@media print { .performance-breakdown:not([open]) { display: none; } }
 
 @media (forced-colors: active) {
   .performance-ink, .performance-line, .performance-thread { stroke: CanvasText; }

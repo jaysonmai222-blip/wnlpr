@@ -1,7 +1,7 @@
 // The Expenses and Refinement pages in a real browser: node tests/expenses.test.cjs
 
 const assert = require('node:assert/strict');
-const { at, newContext, script, expect, run } = require('./helpers/web.cjs');
+const { at, newContext, script, expect, shot, run } = require('./helpers/web.cjs');
 
 async function visit(context, hash = '#expenses') {
   const page = await context.newPage();
@@ -278,6 +278,7 @@ const tests = {
     ]);
     await rows(page, 6);
     await page.getByLabel('From').fill('2026-01-01');
+    await page.getByRole('searchbox').fill('o');
     for (const width of [320, 390, 768, 1024, 1440]) {
       await page.setViewportSize({ width, height: 844 });
       const inspect = () => page.evaluate(() => {
@@ -300,7 +301,7 @@ const tests = {
         const small = seen.filter((node) => node.matches('button, input, select, textarea'))
           .filter((node) => node.getBoundingClientRect().height < 43.9 || node.getBoundingClientRect().width < 43.9)
           .map((node) => node.className);
-        const bare = seen.filter((node) => node.matches('input, select, textarea') && !node.labels.length).length;
+        const bare = seen.filter((node) => node.matches('input, select, textarea') && !node.labels.length && !node.getAttribute('aria-label')).length;
         return { wider: sheet.scrollWidth - sheet.clientWidth, past, clash, small, bare };
       });
       const clean = { wider: 0, past: [], clash: 0, small: [], bare: 0 };
@@ -457,6 +458,92 @@ const tests = {
     await line.waitFor();
     await page.getByLabel('Category').selectOption('expense');
     assert.equal(await line.isVisible(), false);
+  },
+
+  async 'the history comes before the trading, which is one press away'() {
+    for (const size of [[1440, 900], [390, 844]]) {
+      const page = await open({ size });
+      await seed(page, Array.from({ length: 40 }, (_, i) => ['expense', `Fee ${i}`, 100, '2026-05-05', 'Other']));
+      await rows(page, 40);
+      assert.deepEqual(await page.$$eval('.expenses-account h2', (all) => all.map((node) => node.textContent).slice(0, 2)), ['History', 'Trading performance']);
+      const inSight = (selector) => page.locator(selector).evaluate((node) => {
+        const { top, bottom } = node.getBoundingClientRect();
+        return top >= 0 && bottom <= innerHeight;
+      });
+      assert.ok(await inSight('.expenses-row:first-child'), `the newest entry at ${size}`);
+      await shot(page, `expenses-${size[0]}`);
+      await page.getByRole('button', { name: 'See Trading performance' }).click();
+      assert.ok(await inSight('.performance-heading'));
+      assert.equal(await focused(page), 'Trading performance');
+
+      // One with an old date goes to the end of the list, and is shown there.
+      await add(page, 'EXPENSE', { description: 'Long ago', amount: '5', date: '2020-01-01', category: 'Other' });
+      await rows(page, 41);
+      await page.waitForFunction(() => /^Edit Long ago/.test(document.activeElement.getAttribute('aria-label')));
+      assert.ok(await inSight('.expenses-row:last-child'));
+      // Repeated from there, it is the newest.
+      await page.getByRole('button', { name: /^Repeat Long ago/ }).click();
+      await save(page);
+      await rows(page, 42);
+      await page.waitForFunction(() => document.querySelector('.expenses-row').contains(document.activeElement));
+      assert.ok(await inSight('.expenses-row:first-child'));
+      // In sight already: the focus stays on the button for the next one.
+      await add(page, 'EXPENSE', { description: 'Now', amount: '5', category: 'Other' });
+      await rows(page, 43);
+      assert.equal(await focused(page), 'ADD EXPENSE');
+      await page.close();
+    }
+  },
+
+  async 'words are looked for in the description, the category and the notes, together with the filters'() {
+    const page = await open({ size: [390, 844] });
+    await seed(page, [...SAMPLE, ['expense', 'Trader’s desk', 5000, '2026-04-01', 'Equipment', 'Bought in LISBON']]);
+    await rows(page, 5);
+    const box = page.getByRole('searchbox', { name: 'Find an entry' });
+    await page.waitForFunction(() => document.activeElement.matches('.shell-main')); // once, after the page has opened
+    for (const [words, list] of [['OLD', ['Old lesson', 'Old software']], ['payouts', ['Payout']], ["trader's lisbon", ['Trader’s desk']], ['old lisbon', []]]) {
+      await box.fill(words);
+      assert.deepEqual(await names(page), list, words);
+    }
+    assert.match(await page.textContent('.expenses-state'), /Nothing matches “old lisbon”\./);
+    await shot(page, 'expenses-nothing-found');
+    await box.fill('old');
+    assert.equal(await page.textContent('.expenses-count'), '2 of 5 entries shown');
+    assert.deepEqual(await filtered(page), ['$10.00', '$30.00', '$20.00']);
+    assert.deepEqual(await figures(page), ['$159.00', '$2,030.00', '$1,871.00']);
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    await page.getByLabel('Category').selectOption('income');
+    assert.deepEqual(await names(page), ['Old lesson']);
+    await shot(page, 'expenses-found');
+    // Text twice as large.
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    assert.equal(await page.$eval('.shell-sheet', (sheet) => sheet.scrollWidth - sheet.clientWidth), 0);
+    assert.deepEqual(await page.$$eval('.expenses-aside > *, .expenses-history-head > *, .expenses-search > *', (all) => all
+      .filter((node) => node.getBoundingClientRect().right > innerWidth).map((node) => node.className)), []);
+    await shot(page, 'expenses-large');
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    // Each is cleared by itself.
+    await page.getByRole('button', { name: 'Clear filters' }).click();
+    assert.deepEqual(await names(page), ['Old lesson', 'Old software']);
+    await page.getByLabel('Category').selectOption('income');
+    await page.getByRole('button', { name: 'Clear the search' }).click();
+    assert.deepEqual(await names(page), ['Payout', 'Old lesson']);
+    assert.equal(await box.evaluate((node) => node === document.activeElement), true);
+    await box.fill('desk');
+    assert.match(await page.textContent('.expenses-state'), /Nothing matches “desk” with these filters\./);
+    await page.getByRole('button', { name: 'Show everything' }).click();
+    await rows(page, 5);
+    assert.equal(await box.inputValue(), '');
+    await box.fill('desk');
+    await box.press('Escape');
+    await rows(page, 5);
+
+    await box.fill('desk');
+    await add(page, 'EXPENSE', { description: 'Lamp', amount: '5', category: 'Other' });
+    await page.locator('.expenses-hidden').getByText('“Lamp” is saved, but the search hides it.').waitFor();
+    await page.locator('.expenses-hidden').getByRole('button').click();
+    await rows(page, 6);
+    assert.match(await focused(page), /^Edit Lamp/);
   },
 
   async 'an entry is repeated with the date of today'() {

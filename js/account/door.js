@@ -215,9 +215,11 @@ function askIn(first, known = '') {
 
 const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
-function describe({ state, left, message }) {
+function describe({ state, left, coming, message }) {
   const waiting = left ? ` ${count(left, 'change')} still to go.` : '';
-  if (state === 'saved' && !left) return 'Everything is saved to your account.';
+  if (state === 'saved' && !left) {
+    return `Everything is saved to your account.${coming ? ` ${count(coming, 'image')} still on the way to this device.` : ''}`;
+  }
   if (state === 'offline') return `No connection right now. What you write is kept here and saved later.${waiting}`;
   if (state === 'gone') return left ? `${message} ${count(left, 'change')} never reached it.` : message;
   if (state === 'trouble' || state === 'signed-out') return `${message}${waiting}`;
@@ -330,7 +332,12 @@ async function showAccount() {
       let waiting = await unsent();
       // Whatever can still go out does, but nobody is kept waiting for a connection that is not there.
       if (waiting && navigator.onLine && !['signed-out', 'gone'].includes(sync.getStatus().state)) {
-        await Promise.race([sync.sync(), new Promise((resolve) => { setTimeout(resolve, SEND); })]);
+        let stopWatching;
+        const sent = new Promise((resolve) => { // without waiting for images that are only on their way here
+          stopWatching = sync.watchStatus(({ state, left }) => { if (state === 'saved' && !left) resolve(); });
+        });
+        await Promise.race([sync.sync(), sent, new Promise((resolve) => { setTimeout(resolve, SEND); })]);
+        stopWatching();
         waiting = await unsent();
       }
       const isSure = isGone ? await confirm({ title: 'Remove it from this browser?', action: 'Remove',

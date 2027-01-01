@@ -101,6 +101,26 @@ const tests = {
     assert.deepEqual(page.errors, []);
   },
 
+  async 'an image that arrives later comes onto its card, and nothing else is read for it'() {
+    const page = await open('#backtest', { days: [{ page: [{ text: 'With a chart' }] }, {}] });
+    await page.evaluate(async () => {
+      const { backtestBook: { journals, images } } = await import('/js/data/store.js');
+      const { id } = (await journals.list()).at(-1);
+      await journals.update(id, { page: [{ text: 'With a chart' }, { image: 'late' }] });
+      await new Promise((resolve) => { setTimeout(resolve, 500); });
+      const { getAll } = IDBObjectStore.prototype;
+      window.reads = 0;
+      IDBObjectStore.prototype.getAll = function counted(...given) { window.reads += 1; return getAll.apply(this, given); };
+      const canvas = Object.assign(document.createElement('canvas'), { width: 300, height: 200 });
+      const file = await new Promise((resolve) => { canvas.toBlob(resolve); });
+      await images.add({ id: 'late', journalId: id, kind: 'page', file });
+    });
+    await page.waitForFunction(() => [...document.querySelectorAll('.journal-card-image')].some((node) => node.naturalWidth === 300));
+    await page.waitForTimeout(200);
+    assert.equal(await page.evaluate(() => window.reads), 0);
+    assert.deepEqual(page.errors, []);
+  },
+
   async 'exported as a PDF and as text with the images, all of them or one'() {
     const page = await open('#backtest', { days: [REAL, { page: [{ text: 'Old test (with \\ and é)' }] }, {}] });
     await page.evaluate(async () => {

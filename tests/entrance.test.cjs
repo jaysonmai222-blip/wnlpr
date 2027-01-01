@@ -329,6 +329,40 @@ const tests = {
     assert.deepEqual(await doors(page), ['link']);
     assert.deepEqual([...failed.errors, ...page.errors], []);
   },
+
+  async 'the ink is as sharp as the screen up to 5K, and bounded beyond'() {
+    const page = await open({ deviceScaleFactor: 2 });
+    const sharpness = await page.evaluate(async () => {
+      const { computeLayout } = await import('/js/entrance/layout.js');
+      return [[1440, 900], [1920, 1080], [2576, 1440], [3840, 2160]].map(([w, h]) => {
+        const { dpr } = computeLayout(w, h);
+        return [dpr, w * h * dpr * dpr <= 16.01e6];
+      });
+    });
+    assert.deepEqual(sharpness.slice(0, 3), [[2, true], [2, true], [2, true]]);
+    assert.ok(sharpness[3][0] >= 1 && sharpness[3][1]);
+  },
+
+  async 'the cards hold their words with text twice as large'() {
+    for (const size of SIZES) {
+      const page = await open({ size, reducedMotion: 'reduce' });
+      await page.click('.enter');
+      await arrived(page);
+      await page.addStyleTag({ content: 'html { font-size: 200%; }' });
+      await checkFits(page, `the dashboard at ${size.join('x')}`);
+      const out = await page.evaluate(() => [...document.querySelectorAll('.card-title, .card-text')].filter((el) => {
+        const words = el.getBoundingClientRect();
+        const card = el.closest('.card').getBoundingClientRect();
+        return words.left < card.left || words.right > card.right || words.top < card.top || words.bottom > card.bottom
+          || el.scrollWidth > el.clientWidth + 1;
+      }).map((el) => el.textContent));
+      assert.deepEqual(out, []);
+      const last = page.locator('.card').last();
+      await last.scrollIntoViewIfNeeded();
+      const { y, height } = await last.boundingBox();
+      assert.ok(y + height <= size[1] + 1, 'the last card cannot be reached');
+    }
+  },
 };
 
 for (const size of [[1440, 900], [390, 844], [360, 640], [844, 390]]) {

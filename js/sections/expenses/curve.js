@@ -45,12 +45,14 @@ function amounts(low, high) {
 }
 
 /**
- * createCurve() -> { node, set(points, openingCents), destroy() }, both as performance() gives them, with at
- * least one point. openingCents null: no balance is known, so it is the P&L of the period, from $0.
+ * createCurve() -> { node, set(points, openingCents, { from, to }), destroy() }, the first two as performance()
+ * gives them, with at least one point. openingCents null: no balance is known, so it is the P&L of the period, from
+ * $0. from and to are the days the line spans, whether or not they have a result; without from it begins at the first.
  */
 export function createCurve() {
   let points = [];
   let opening = null;
+  let span = {};
   let spots = []; // where each of them is, in px
   let height = 0;
   let width = 0;
@@ -137,8 +139,10 @@ export function createCurve() {
 
   function draw() {
     if (!points.length || !width || !height) return;
-    const first = dayNumber(points[0].date) - 1; // it starts from the opening, the day before
-    const last = dayNumber(points.at(-1).date);
+    const begin = span.from ?? points[0].date;
+    const end = span.to ?? points.at(-1).date;
+    const first = dayNumber(begin) - 1; // it starts from the opening, the day before
+    const last = dayNumber(end);
     const base = opening ?? 0;
     const lines = amounts(...minmax([base, ...points.map(level)]));
     const [low, high] = [lines[0], lines.at(-1)];
@@ -150,15 +154,17 @@ export function createCurve() {
     const round = (number) => Math.round(number * 100) / 100;
     spots = points.map((each) => [round(x(dayNumber(each.date))), round(y(level(each)))]);
 
-    const path = `M${round(x(first))} ${round(y(base))}${spots.map((spot) => `L${spot.join(' ')}`).join('')}`;
-    const count = Math.max(1, Math.min(last - first, Math.floor((right - start) / DATE_ROOM), MOST_DATES));
-    const numbers = [...new Set(Array.from({ length: count + 1 }, (_, i) => Math.round(first + ((last - first) * i) / count)))];
+    // Level until the day before the first result, and from the last one on.
+    const path = `M${round(x(first))} ${round(y(base))}H${round(x(dayNumber(points[0].date) - 1))}${
+      spots.map((spot) => `L${spot.join(' ')}`).join('')}H${round(right)}`;
+    const count = Math.max(1, Math.min(last - first - 1, Math.floor((right - start) / DATE_ROOM), MOST_DATES));
+    const numbers = [...new Set(Array.from({ length: count + 1 }, (_, i) => Math.round(first + 1 + ((last - first - 1) * i) / count)))];
     // Days while they cannot be mistaken; over New Year, months once there is more than one between any two dates.
-    const years = last - first > MOST_DATES * 31 && points[0].date.slice(0, 4) !== points.at(-1).date.slice(0, 4);
+    const years = last - first > MOST_DATES * 31 && begin.slice(0, 4) !== end.slice(0, 4);
     const dates = numbers.map((number, i) => {
       const text = svg('text', {
         class: 'performance-label', x: round(x(number)), y: height - 6,
-        'text-anchor': i === 0 ? 'start' : i === numbers.length - 1 ? 'end' : 'middle',
+        'text-anchor': i === numbers.length - 1 ? 'end' : i === 0 && x(number) - start < DATE_ROOM / 2 ? 'start' : 'middle',
       });
       const full = formatDate(addDays('1970-01-01', number));
       text.textContent = years ? `${full.slice(0, 3)} ${full.slice(-4)}` : full.slice(0, -6);
@@ -175,7 +181,7 @@ export function createCurve() {
       ...dates,
       svg('path', { class: 'performance-wash', d: `${path}V${round(y(base))}H${round(x(first))}Z` }),
       svg('path', { class: 'performance-ink', d: path }),
-      svg('circle', { class: 'performance-end', cx: spots.at(-1)[0], cy: spots.at(-1)[1], r: 3.5 }),
+      svg('circle', { class: 'performance-end', cx: round(right), cy: spots.at(-1)[1], r: 3.5 }),
       reading,
     );
     read(at === null ? null : Math.min(at, points.length - 1));
@@ -203,10 +209,11 @@ export function createCurve() {
 
   return {
     node,
-    set(next, openingCents = null) {
+    set(next, openingCents = null, { from = null, to = null } = {}) {
       const day = at === null ? null : points[at].date;
       points = next;
       opening = openingCents;
+      span = { from, to };
       title.textContent = name();
       origin.textContent = `starting at ${formatMoney(opening ?? 0).replace(/^\$0\.00$/, '$0')}`;
       const same = next.findIndex((each) => each.date === day);

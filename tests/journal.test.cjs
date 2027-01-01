@@ -284,12 +284,31 @@ const tests = {
     await dialog.getByText('Friday, December 4, 2026, with its 3 trades, will be deleted.').waitFor();
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     assert.ok(await stored(page, '2026-12-04'));
-    await page.getByRole('button', { name: 'Delete this journal' }).click();
+    await page.getByRole('button', { name: 'Delete this journal' }).evaluate((node) => { node.click(); node.click(); });
+    await dialog.waitFor();
+    assert.equal(await page.locator('dialog[open]').count(), 1);
     await dialog.getByRole('button', { name: 'Delete journal' }).click();
     await wall(page);
     await hashIs(page, '#journal');
     await page.getByText('4 entries').waitFor();
     assert.equal(await stored(page, '2026-12-04'), null);
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'a chart let go anywhere on the day is added to the page'() {
+    const page = await open('#journal/2026-12-04', { days: MIXED });
+    for (const where of ['.journal-day-title', '.journal-more', '.shell-header']) {
+      const before = await page.locator('.page-sheet figure').count();
+      const stopped = await page.locator(where).first().evaluate(async (node) => {
+        const canvas = Object.assign(document.createElement('canvas'), { width: 60, height: 40 });
+        canvas.getContext('2d').fillRect(0, 0, 60, 40);
+        const data = new DataTransfer();
+        data.items.add(new File([await new Promise((done) => { canvas.toBlob(done); })], 'chart.png', { type: 'image/png' }));
+        return ['dragover', 'drop'].map((type) => !node.dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true })));
+      });
+      assert.deepEqual(stopped, [true, true], where);
+      await becomes(() => page.locator('.page-sheet figure').count(), before + 1);
+    }
     assert.deepEqual(page.errors, []);
   },
 

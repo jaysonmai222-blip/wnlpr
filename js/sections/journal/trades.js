@@ -4,6 +4,7 @@ import { draftsOf } from '../../data/drafts.js';
 import { TRADE, clean } from '../../data/schema.js';
 import { editMoney, formatMoney, parseMoney } from '../../data/money.js';
 import { doubtR, suggestR } from '../../data/results.js';
+import { backtestBook, journalBook } from '../../data/store.js';
 import { button, confirm, el, errorState, field, input, notify, readLatest, select, textarea, useStyles } from '../../app/ui.js';
 import { createAutosave } from './autosave.js';
 import { meansWords, readData, sayLeftOut } from './clipboard.js';
@@ -14,6 +15,7 @@ useStyles('trades');
 
 export const SESSIONS = ['Asia', 'London', 'New York AM', 'New York PM'];
 const DIRECTIONS = [['', 'Not set'], ['long', 'Long'], ['short', 'Short']];
+const NOT_PASTED = 'That could not be pasted. Copy the image itself and try again.';
 const DIRECTION = new Map([['long', 'Long'], ['short', 'Short']]);
 
 let made = 0;
@@ -36,12 +38,21 @@ const DETAILS = ['size', 'entry', 'stop', 'target', 'exit', 'session', 'setup', 
   'management', 'quality', 'mistakes', 'notes', 'hypothetical'];
 const detailed = (trade) => trade.tags.length > 0 || DETAILS.some((key) => trade[key]);
 
-/** One trade. list gives { book, sessionsId, onRemove(row) }. */
-function createRow(record, { book, sessionsId, onRemove }) {
+/** The images of a page that were copied here. They are records, and come without files. */
+async function copiedImages({ html }) {
+  const figures = new DOMParser().parseFromString(html, 'text/html').querySelectorAll('figure[data-image]');
+  const found = await Promise.all([...figures].map(async ({ dataset: { image: id } }) => (
+    await journalBook.images.get(id) ?? await backtestBook.images.get(id))));
+  return found.filter(Boolean).map(({ blob }) => blob);
+}
+
+/** One trade. list gives { book, sessionsId, onRemove(id), onMove(id, by) }. */
+function createRow(record, { book, sessionsId, onRemove, onMove }) {
   const { trades, images } = book;
   const { id, journalId } = record;
   let known = record; // as last stored
   let number = 0;
+  let total = 0;
   let panel = null; // made when first opened, and kept, so nothing typed is lost by closing
   let form = null;
   let gone = false;
@@ -50,6 +61,14 @@ function createRow(record, { book, sessionsId, onRemove }) {
   const part = (name) => el('span', { class: `trade-${name}` });
   const parts = Object.fromEntries(['number', 'instrument', 'direction', 'session', 'setup', 'r', 'pnl'].map((name) => [name, part(name)]));
   const holder = el('div', { class: 'trade-panel', id: `trade-panel-${++made}`, hidden: true });
+  const canMove = (by) => number + by >= 1 && number + by <= total;
+  const mover = (label, by) => button(label, async ({ currentTarget }) => {
+    if (!canMove(by)) return;
+    await onMove(id, by);
+    currentTarget.focus(); // moving it took the focus away
+  }, { kind: 'quiet' });
+  const [up, down] = [mover('Move up', -1), mover('Move down', 1)];
+  const movers = el('div', { class: 'trade-move' }, up, down);
   const toggle = el('button', {
     type: 'button', class: 'trade-toggle', 'aria-expanded': 'false', 'aria-controls': holder.id, 'data-browse': true,
     onclick: () => setOpen(holder.hidden),
@@ -74,6 +93,11 @@ function createRow(record, { book, sessionsId, onRemove }) {
     parts.pnl.textContent = pnlCents === null ? 'Not recorded' : formatMoney(pnlCents, { sign: true });
     const isWrong = form ? form.invalid : drafts.any; // also from an earlier visit, before it is opened
     node.classList.toggle('is-wrong', isWrong);
+    movers.hidden = total < 2;
+    for (const [move, by] of [[up, -1], [down, 1]]) {
+      move.setAttribute('aria-label', `${move.textContent}: trade ${number} of ${total}`);
+      move.setAttribute('aria-disabled', String(!canMove(by))); // not `disabled`, which would drop the focus
+    }
     toggle.title = isWrong ? 'Something in this trade is not saved' : '';
   }
 
@@ -162,8 +186,8 @@ function createRow(record, { book, sessionsId, onRemove }) {
 
     const direction = add('direction', 'Direction', select(DIRECTIONS));
     const pnl = add('pnlCents', book.words.pnl, input({ placeholder: 'Not recorded' }), // phones' number pads have no minus
-      { parse: parseMoney, text: editMoney, hint: '$0 is a break-even, 0R' });
-    const r = add('r', 'Realized R', input({}));
+      { parse: parseMoney, text: editMoney, hint: 'After commissions. $0 is a break-even, 0R' });
+    const r = add('r', 'Realized R', input({}), { hint: 'A loss is a negative R, as in −1' });
 
     const suggestion = el('span', {});
     const use = button('Use', () => {
@@ -196,13 +220,15 @@ function createRow(record, { book, sessionsId, onRemove }) {
         doubt.hidden = !found;
         doubt.textContent = found ? doubtWords(found, trade.pnlCents) : '';
       }
-      // Without a direction the prices alone do not say which way round the trade was. A break-even is 0R anyway.
-      const useful = ['long', 'short'].includes(trade.direction) && trade.pnlCents !== 0 && !found;
+      // Without a direction the side of the stop tells it, which counts once the P&L agrees: see realizedR(). Until
+      // then the stop may as well have been moved. A break-even is 0R anyway.
+      const useful = (trade.direction || trade.pnlCents !== null) && trade.pnlCents !== 0 && !found;
       const worked = r.control.value.trim() || !useful ? null : suggestR(trade);
       suggested.hidden = worked === null;
       if (worked === null) return;
       suggestion.dataset.r = worked;
-      suggestion.textContent = `Worked out from prices: ${inR(worked)}`;
+      const side = Number(trade.stop) < Number(trade.entry) ? 'long, as the stop is below' : 'short, as the stop is above';
+      suggestion.textContent = `Worked out from prices: ${inR(worked)}${trade.direction ? '' : `. Taken for a ${side} the entry`}`;
     }
 
     const picker = createTagPicker({
@@ -245,21 +271,28 @@ function createRow(record, { book, sessionsId, onRemove }) {
         add('instrument', 'Instrument', input({ maxLength: 200 })).node,
         direction.node, pnl.node, r.node),
       details,
-      el('div', { class: 'trade-foot' }, state, retry, button('Delete trade', remove, { kind: 'danger' })),
+      el('div', { class: 'trade-foot' }, state, retry, movers, button('Delete trade', remove, { kind: 'danger' })),
     );
     // An image pasted while writing about a trade is one of that trade's.
     holder.addEventListener('paste', async (event) => {
       if (event.defaultPrevented) return; // by the screenshots themselves
       const brought = readData(event.clipboardData);
-      if (!brought.files.length || meansWords(brought)) {
+      const isCopied = brought.html.includes('data-image=') && !brought.text.trim();
+      if (!isCopied && (!brought.files.length || meansWords(brought))) {
         if (!event.target.matches('input, textarea')) return;
         event.stopPropagation();
         if (brought.text) sayLeftOut(brought);
+        else if (brought.html) notify(NOT_PASTED, { error: true });
         return;
       }
       event.preventDefault();
+      const files = isCopied ? await copiedImages(brought).catch(() => []) : brought.files;
+      if (!files.length) {
+        notify(NOT_PASTED, { error: true });
+        return;
+      }
       details.open = true;
-      const { added, refused } = await gallery.add(brought.files);
+      const { added, refused } = await gallery.add(files);
       if (refused) notify(refused, { error: true });
       else notify(`${added === 1 ? 'Image' : `${added} images`} added to trade ${number}.`);
     });
@@ -316,8 +349,9 @@ function createRow(record, { book, sessionsId, onRemove }) {
     node,
     toggle,
     take,
-    setNumber(next) {
+    setNumber(next, of) {
       number = next;
+      total = of;
       render();
     },
     open() {
@@ -374,9 +408,9 @@ export function createTrades({ book, journalId, onCount = () => {} }) {
     }
     current.forEach((record, i) => {
       if (rows.has(record.id)) rows.get(record.id).take(record);
-      else rows.set(record.id, createRow(record, { book, sessionsId: sessions.id, onRemove }));
+      else rows.set(record.id, createRow(record, { book, sessionsId: sessions.id, onRemove, onMove }));
       const row = rows.get(record.id);
-      row.setNumber(i + 1);
+      row.setNumber(i + 1, current.length);
       // Only moved when out of place: moving a field being typed in would take its focus.
       if (list.children[i] !== row.node) list.insertBefore(row.node, list.children[i] ?? null);
     });
@@ -425,6 +459,24 @@ export function createTrades({ book, journalId, onCount = () => {} }) {
     forgotten.add(id);
     (near?.querySelector('.trade-toggle') ?? addButton).focus();
     load();
+  }
+
+  let moving = false;
+  const placeOf = (id) => [...list.children].indexOf(rows.get(id).node);
+  async function onMove(id, by) {
+    const ids = [...rows.keys()].sort((a, b) => placeOf(a) - placeOf(b));
+    const from = ids.indexOf(id);
+    if (moving || !ids[from + by]) return;
+    moving = true;
+    [ids[from], ids[from + by]] = [ids[from + by], ids[from]];
+    try {
+      await trades.reorder(ids);
+      await refresh();
+    } catch (error) {
+      notify(error.message, { error: true });
+    } finally {
+      moving = false;
+    }
   }
 
   const stop = subscribe((change) => {

@@ -96,7 +96,7 @@
   letter-spacing: .06em;
   text-align: left;
 }
-.calendar-grid td { padding: 0; border: 1px solid var(--line-soft); vertical-align: top; }
+.calendar-grid td { height: var(--cell); padding: 0; border: 1px solid var(--line-soft); vertical-align: top; }
 
 .calendar-day,
 .calendar-outside { font: inherit; font-size: .9375rem; line-height: 1.4; }
@@ -108,8 +108,8 @@
   flex-direction: column;
   align-items: flex-start;
   width: 100%;
-  height: var(--cell);
-  min-height: 3.6em;
+  height: 100%; /* of a row that its week may have made higher */
+  min-height: max(var(--cell), 3.6em);
   padding: .45rem .7rem;
   border: 0;
   border-radius: 0;
@@ -193,6 +193,44 @@
   .calendar-turn { transition: color .35s ease-out; }
 }
 
+/* ---------- Weeks ---------- */
+
+/* Beside the days and quieter than they are: no wash, no colour, only the sign. */
+.calendar-grid th.calendar-week { width: 10.5rem; padding-left: .9rem; }
+.calendar-grid td.calendar-week { border-width: 0 0 0 1px; }
+
+.calendar-sum,
+.calendar-entry {
+  border: 0;
+  background: none;
+  color: var(--flat);
+  font: inherit;
+  font-size: .8125rem;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.calendar-sum {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: .2rem 0 .2rem .9rem;
+}
+.calendar-sum[hidden] { display: none; }
+.calendar-when.is-plain { display: none; } /* the column says it */
+.calendar-amount { color: var(--ink-soft); font-size: 1rem; white-space: nowrap; }
+.calendar-sum > span:empty { display: none; }
+.calendar-whole { margin: .5rem 0 0; color: var(--flat); font-size: .8125rem; }
+
+:is(.calendar-sum, .calendar-entry):focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+@media (hover: hover) {
+  :is(.calendar-sum, .calendar-entry):hover { color: var(--ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .35em; }
+}
+
 /* ---------- Legend ---------- */
 
 .calendar-legend {
@@ -227,15 +265,34 @@
 .calendar-period .calendar-figure { flex: 0 1 auto; padding-inline: clamp(18px, 3cqi, 40px); }
 .calendar-period .calendar-figure:first-child { padding-left: 0; }
 
+.calendar-subtitle:focus { outline: none; } /* only taken there */
+.calendar-entries { margin: 1.4rem 0 0; padding: 0; list-style: none; }
+.calendar-entry { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1.25rem; min-height: 44px; padding: .35rem 0; font-size: .9375rem; }
+.calendar-entry > :first-child { min-width: 6.5rem; color: var(--ink); }
+
 /* ---------- Narrower ---------- */
 
 /* In rem, so that larger text is given the room of a narrower page. */
 
-@container (max-width: 62.5rem) {
+@container (max-width: 75rem) {
   .is-long .calendar-full { display: none; }
   .is-long .calendar-short { display: inline; }
 }
 .is-long > .calendar-result { font-size: .9375rem; }
+
+/* No room for an eighth column: the week is a line under its days. */
+@container (max-width: 60rem) {
+  .calendar-grid, .calendar-grid :is(thead, tbody) { display: block; }
+  .calendar-grid tr { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .calendar-grid td { height: auto; border-width: 0 1px 1px 0; }
+  .calendar-grid td:first-child { border-left-width: 1px; }
+  .calendar-grid tbody { border-top: 1px solid var(--line-soft); }
+  .calendar-grid th.calendar-week, .calendar-week:has(> [hidden]) { display: none; }
+  .calendar-grid td.calendar-week { grid-column: 1 / -1; border-width: 0 0 1px; }
+  .calendar-sum { flex-flow: row wrap; justify-content: start; align-items: baseline; gap: 0 1rem; padding: .7rem .2rem; }
+  .calendar-when.is-plain { display: inline; }
+  .calendar-amount { font-size: inherit; }
+}
 
 /* Two lines of figures instead of one, and three on a phone. */
 @container (max-width: 56.25rem) {

@@ -1,7 +1,7 @@
 // Two journals for one day, begun apart: one takes in the other, with its trades and images.
 
 import { ask } from '../data/database.js';
-import { mergeJournals, ownImages } from '../data/merge.js';
+import { mergeJournals, now, ownImages } from '../data/merge.js';
 
 /**
  * store as in database.js; journals, trades and images are open. The winner is returned and still
@@ -17,7 +17,7 @@ export async function absorb(store, winner, loser, { note = async () => {}, more
   });
   for (const name of ['trades', 'images']) {
     for (const child of await ask(store(name).index('journalId').getAll(loser.id))) {
-      await ask(store(name).put({ ...child, journalId: winner.id, updatedAt: Math.max(Date.now(), child.updatedAt + 1) }));
+      await ask(store(name).put({ ...child, journalId: winner.id, updatedAt: Math.max(now(), child.updatedAt + 1) }));
       await note(name, child.id, child);
     }
   }

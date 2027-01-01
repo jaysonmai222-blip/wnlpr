@@ -187,8 +187,12 @@ const tests = {
     await row.getByLabel('Exit', { exact: true }).fill('121');
     // Without a direction it could as well be a loss.
     assert.equal(await row.locator('.trade-suggested').isVisible(), false);
+    // Once the P&L agrees it counts in the figures, so it is shown, and how it was read.
+    await row.getByLabel('Realized P&L').fill('50');
+    await row.getByText('Worked out from prices: 2.1R. Taken for a long, as the stop is below the entry').waitFor();
+    await row.getByLabel('Realized P&L').fill('');
     await row.getByLabel('Direction').selectOption('long');
-    await row.getByText('Worked out from prices: 2.1R').waitFor();
+    await row.getByText('Worked out from prices: 2.1R', { exact: true }).waitFor();
     await flush(page);
     assert.equal((await recorded(page))[0].r, '');
     await row.getByRole('button', { name: 'Use the R' }).click();
@@ -242,6 +246,42 @@ const tests = {
     await says(null);
     await flush(page);
     assert.equal((await recorded(page))[0].r, '2'); // what was typed is never changed
+  },
+
+  async 'a number is shown as it was read once the field is left'() {
+    const page = await openTrades();
+    const row = await addTrade(page);
+    for (const [name, typed, shown] of [['Entry', '1,105', '1105'], ['Realized R', '+2.00R', '2.00'], ['Realized P&L', '—1,200', '-1200']]) {
+      const control = row.getByLabel(name, { exact: true });
+      await control.fill(typed);
+      await control.blur();
+      await eventually(async () => assert.equal(await control.inputValue(), shown));
+    }
+  },
+
+  async 'trades are moved up and down by keyboard, and keep the focus and what is typed'() {
+    const page = await openTrades();
+    const first = await addTrade(page);
+    await first.getByLabel('Instrument').fill('A');
+    assert.equal(await first.getByRole('button', { name: 'Move down' }).isVisible(), false);
+    for (const name of ['B', 'C']) await (await addTrade(page)).getByLabel('Instrument').fill(name);
+    await flush(page);
+    const order = async () => (await recorded(page)).map(({ instrument }) => instrument).join('');
+    const last = page.locator('.trade-row', { has: page.getByText('C', { exact: true }) });
+    await last.getByLabel('Notes', { exact: true }).fill('Not stored yet');
+    const up = last.getByRole('button', { name: 'Move up: trade' });
+    await up.focus();
+    for (const wanted of ['ACB', 'CAB', 'CAB']) {
+      await page.keyboard.press('Enter');
+      await eventually(async () => assert.equal(await order(), wanted));
+      await eventually(async () => assert.equal(await up.evaluate((node) => node === document.activeElement), true));
+    }
+    assert.equal(await up.getAttribute('aria-label'), 'Move up: trade 1 of 3');
+    assert.equal(await up.getAttribute('aria-disabled'), 'true');
+    await last.getByRole('button', { name: 'Move down' }).press('Enter');
+    await eventually(async () => assert.equal(await order(), 'ACB'));
+    await flush(page);
+    assert.equal((await recorded(page))[1].notes, 'Not stored yet');
   },
 
   async 'a hypothetical never changes the result'() {
@@ -523,6 +563,18 @@ const tests = {
       });
       await page.locator('.ui-notice', { hasText: 'report.pdf was not added. Only PNG' }).waitFor();
       assert.equal(await count(), 1);
+      // An image of a page here comes as its id, without a file.
+      const html = (id) => notes.evaluate((node, image) => {
+        const data = new DataTransfer();
+        data.setData('text/html', `<figure data-image="${image}"></figure>`);
+        node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      }, id);
+      const shown = await page.evaluate(async () => (await store.images.list({ journalId: (await day()).id }))[0].id);
+      await html(shown);
+      await eventually(async () => assert.equal(await count(), 2));
+      await html('not-here');
+      await page.getByText('That could not be pasted.').waitFor();
+      assert.equal(await count(), 2);
     }
   },
 

@@ -3,6 +3,36 @@
 
 import { invalid } from './schema.js';
 
+// ---------- Still on their way ----------
+
+// Images that a page wanted to show before their bytes had come from the account, the latest first.
+// js/account/sync.js fetches these before the others, whichever tab it runs in.
+const MOST = 500;
+let wished = [];
+let channel;
+
+function open() {
+  if (channel !== undefined) return channel;
+  channel = globalThis.BroadcastChannel ? new BroadcastChannel('aevum-wished') : null;
+  if (channel) channel.onmessage = ({ data }) => take(data);
+  return channel;
+}
+function take(ids) {
+  wished = [...new Set([...ids, ...wished])].slice(0, MOST);
+}
+
+export function wish(ids) {
+  if (!ids.length) return;
+  take(ids);
+  open()?.postMessage(ids);
+}
+export function wishes() {
+  open();
+  return wished;
+}
+
+// ---------- On their way in ----------
+
 /** The formats we accept, and how the names of such files end. */
 export const ENDINGS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
 

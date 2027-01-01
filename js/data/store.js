@@ -2,10 +2,10 @@
 // Whatever depends on what is stored is checked inside the transaction that writes, so two quick
 // saves or two open tabs can never undo each other.
 
-import { mergeWritten } from './merge.js';
+import { mergeWritten, now } from './merge.js';
 import { ask, read, subscribe, write } from './database.js';
 import { DataError } from './errors.js';
-import { readPicture } from './pictures.js';
+import { readPicture, wish } from './pictures.js';
 import { dayResult } from './results.js';
 import {
   BACKTEST, BOOKS, IMAGE, JOURNAL, SETTINGS, TRADE, TRANSACTION, checkCategory, clean, cleanTag, complete, grouped, inOrder, invalid,
@@ -29,12 +29,12 @@ function newId() {
 }
 
 function stamped(record, id = newId()) {
-  const now = Date.now();
-  return { id, ...record, createdAt: now, updatedAt: now };
+  const time = now();
+  return { id, ...record, createdAt: time, updatedAt: time };
 }
 
 // Later than before even when the clock is not, since syncing goes by this.
-const touched = (record) => ({ ...record, updatedAt: Math.max(Date.now(), record.updatedAt + 1) });
+const touched = (record) => ({ ...record, updatedAt: Math.max(now(), record.updatedAt + 1) });
 
 async function find(store, name, id) {
   const record = isId(id) ? await ask(store(name).get(id)) : null;
@@ -91,6 +91,7 @@ function shown({ bytes, ...image }) {
   return { ...image, blob: bytes ? new Blob([bytes], { type: image.type }) : null };
 }
 const isHere = ({ bytes }) => Boolean(bytes); // from another device, the bytes come after the record
+const wishFor = (found) => wish(found.filter((image) => !isHere(image)).map(({ id }) => id)); // and sooner, if they are looked for
 
 // One book of days with their trades and images. The names it says changes under are always
 // 'journals', 'trades' and 'images', so that a page need not know which book it is showing.
@@ -106,6 +107,33 @@ function createBook(names) {
       const id = await ask(store(names.journals).index('date').getKey(journal.date));
       throw new DataError('duplicate', 'There is already a journal for that day.', { field: 'date', id });
     }
+  }
+
+  // The trades or images named share out the places they already hold, so any others stay where they are.
+  async function reorder(name, ids) {
+    const noun = NOUNS[name];
+    if (!Array.isArray(ids) || new Set(ids).size !== ids.length) {
+      throw invalid('ids', `Each ${noun} can be placed only once.`);
+    }
+    if (!ids.length) return;
+    await write([name], async (store, changed) => {
+      const found = [];
+      for (const id of ids) found.push(await find(store, name, id));
+      const [{ journalId }] = found;
+      if (found.some((record) => record.journalId !== journalId)) {
+        throw invalid('ids', `Those ${noun}s belong to different journals.`);
+      }
+      let last = -1;
+      const places = found.map(({ order }) => order).sort((a, b) => a - b)
+        .map((order) => { last = Math.max(order, last + 1); return last; });
+      let moved = false;
+      for (const [i, record] of found.entries()) {
+        if (record.order === places[i]) continue;
+        moved = true;
+        await ask(store(name).put(touched({ ...record, order: places[i] })));
+      }
+      if (moved) changed({ store: name, id: null, journalId });
+    });
   }
 
   const journals = {
@@ -169,6 +197,8 @@ function createBook(names) {
 
     update: (id, patch, { seen } = {}) => amend(names.trades, TRADE, id, patch, { seen }),
 
+    reorder: (ids) => reorder(names.trades, ids),
+
     remove: (id) => write([names.trades, names.images], async (store, changed) => {
       const trade = isId(id) ? await ask(store(names.trades).get(id)) : null;
       if (!trade) return;
@@ -185,14 +215,17 @@ function createBook(names) {
 
     get: async (id) => {
       const image = await getOne(names.images, id);
+      if (image) wishFor([image]);
       return image && isHere(image) ? shown(image) : null;
     },
 
     // coming: also those whose bytes are still on their way here, with null for a blob.
     list: ({ journalId, tradeId, coming = false } = {}) => read([names.images], async (store) => {
       if (!isId(journalId)) return [];
-      const found = await ask(store(names.images).index('journalId').getAll(journalId));
-      return found.filter((image) => (coming || isHere(image)) && (tradeId === undefined || image.tradeId === tradeId)).sort(inOrder).map(shown);
+      const found = (await ask(store(names.images).index('journalId').getAll(journalId)))
+        .filter((image) => tradeId === undefined || image.tradeId === tradeId).sort(inOrder);
+      wishFor(found);
+      return found.filter((image) => coming || isHere(image)).map(shown);
     }),
 
     async add({ id, journalId, tradeId = null, kind, caption, file }) {
@@ -215,31 +248,7 @@ function createBook(names) {
 
     update: async (id, patch) => shown(await amend(names.images, IMAGE, id, patch)),
 
-    // The images named share out the places they already hold, so any others stay where they are.
-    async reorder(ids) {
-      if (!Array.isArray(ids) || new Set(ids).size !== ids.length) {
-        throw invalid('ids', 'Each image can be placed only once.');
-      }
-      if (!ids.length) return;
-      await write([names.images], async (store, changed) => {
-        const found = [];
-        for (const id of ids) found.push(await find(store, names.images, id));
-        const [{ journalId }] = found;
-        if (found.some((image) => image.journalId !== journalId)) {
-          throw invalid('ids', 'Those images belong to different journals.');
-        }
-        let last = -1;
-        const places = found.map((image) => image.order).sort((a, b) => a - b)
-          .map((order) => { last = Math.max(order, last + 1); return last; });
-        let moved = false;
-        for (const [i, image] of found.entries()) {
-          if (image.order === places[i]) continue;
-          moved = true;
-          await ask(store(names.images).put(touched({ ...image, order: places[i] })));
-        }
-        if (moved) changed({ store: names.images, id: null, journalId });
-      });
-    },
+    reorder: (ids) => reorder(names.images, ids),
 
     remove: (id) => write([names.images], async (store, changed) => {
       const image = isId(id) ? await ask(store(names.images).get(id)) : null;
@@ -268,7 +277,7 @@ function createBook(names) {
       const used = new Set(page.map((part) => part.image));
       for (const id of ids) {
         const image = await ask(store(names.images).get(id));
-        if (image?.journalId !== journalId || image.tradeId !== null || used.has(id) || image.updatedAt > before) continue;
+        if (image?.journalId !== journalId || image.tradeId !== null || used.has(id) || image.updatedAt > before + now() - Date.now()) continue;
         await ask(store(names.images).delete(id));
         changed({ store: names.images, id, journalId });
       }

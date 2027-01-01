@@ -69,20 +69,34 @@ export function createCopyPanel() {
     if (!node.isConnected) notify(text, options);
   }
 
-  /** Resolves to whether the action was pressed. */
-  const ask = (action, from) => new Promise((resolve) => {
+  /** Resolves to whether the action was pressed; unless: to true as soon as that resolves, with no need of an answer. */
+  const ask = (action, from, unless) => new Promise((resolve) => {
     const answer = (yes) => {
       choice.hidden = true;
       choice.replaceChildren();
       if (node.contains(document.activeElement) || document.activeElement === document.body) from.focus({ preventScroll: true });
       resolve(yes);
     };
+    unless?.then(() => { if (choice.contains(yes)) answer(true); });
     const yes = button(action, () => answer(true), { kind: 'solid' });
     choice.replaceChildren(button('Cancel', () => answer(false)), yes);
     choice.hidden = false;
     yes.focus({ preventScroll: true });
     choice.scrollIntoView({ block: 'nearest' });
   });
+
+  /** Until the images on their way here have come, or will not for now. Resolves to false if it is called off. */
+  async function waitForImages() {
+    const { countComing, sync, watchStatus } = await import('./sync.js');
+    if (!(await countComing())) return true;
+    const tell = (n) => n && say(`${count(n, 'image')} still on the way to this device. The copy is made once ${n === 1 ? 'it is' : 'they are'} here.`);
+    const ended = sync();
+    tell(await countComing());
+    const stop = watchStatus(({ coming }) => tell(coming));
+    const goes = await ask('Save without them', keep, ended);
+    stop();
+    return goes;
+  }
 
   async function saveCopy() {
     say('Reading your records…');
@@ -92,8 +106,11 @@ export function createCopyPanel() {
         say();
         return;
       }
-      say('Reading your records…');
+    } else if (!(await waitForImages())) {
+      say();
+      return;
     }
+    say('Reading your records…');
     const { blob, name, counts, missing, isWhole } = await (await data()).makeCopy({
       onstep: (n, all) => say(`Adding image ${n} of ${all}…`),
     });

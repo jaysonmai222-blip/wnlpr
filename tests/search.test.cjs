@@ -228,6 +228,79 @@ const tests = {
     return `ms in the handler, and until it stands: ${JSON.stringify(times)}`;
   },
 
+  async 'Today opens the day there is, and makes none by looking'() {
+    const page = await open('#journal', { days: DAYS });
+    const days = () => page.evaluate(async () => (await (await import('/js/data/store.js')).journals.list()).map(({ date }) => date));
+    const today = page.getByRole('button', { name: 'Today', exact: true });
+    await today.focus();
+    await page.keyboard.press('Enter');
+    await page.getByText('This day has no journal yet.').waitFor();
+    assert.equal(await page.evaluate(() => location.hash), '#journal/2026-12-15');
+    await press(page, 'All journals');
+    await wall(page);
+    assert.equal((await days()).length, DAYS.length);
+    await today.click();
+    await page.waitForFunction(() => document.activeElement.matches('.journal-day-title'));
+    await page.keyboard.press('Tab'); // from the date straight to the way to begin
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.page-sheet[contenteditable="true"]');
+    await page.goBack();
+    await wall(page);
+    await page.getByText('6 entries').waitFor();
+    await today.click();
+    await page.waitForSelector('.page-sheet[contenteditable="true"]');
+    assert.equal((await days()).filter((date) => date === '2026-12-15').length, 1);
+    assert.deepEqual(page.errors, []);
+    const other = await open('#backtest');
+    assert.equal(await other.getByRole('button', { name: 'Today', exact: true }).count(), 0);
+  },
+
+  async 'a long wall has its length at once, is drawn to its end, and prints whole'() {
+    const page = await open('#journal', { days: [DAYS[0]] });
+    await page.evaluate(async () => {
+      const { ask, write } = await import('/js/data/database.js');
+      const { journals } = await import('/js/data/store.js');
+      const [day] = await journals.list();
+      await write(['journals'], async (store) => {
+        for (let i = 0; i < 1000; i += 1) ask(store('journals').put({ ...day, id: `d${i}`, date: new Date(Date.UTC(2020, 0, 1 + i)).toISOString().slice(0, 10) }));
+      });
+    });
+    // Nothing is drawn later until the test says so.
+    await page.addInitScript(() => {
+      const real = window.setTimeout;
+      const kept = [];
+      window.setTimeout = (work, ms, ...rest) => (work.name === 'draw' ? kept.push(work) : real(work, ms, ...rest));
+      window.drawOn = () => kept.splice(0).forEach((work) => work());
+    });
+    await page.reload();
+    await arrived(page);
+    await page.getByText('1,001 entries').waitFor();
+    const now = () => page.evaluate(() => [document.querySelectorAll('.journal-card[data-id]').length, document.querySelector('.shell-sheet').scrollHeight]);
+    const [few, height] = await now();
+    assert.equal(few, 60);
+    await page.evaluate(() => window.drawOn());
+    assert.ok((await now())[0] > few);
+    await finds(page, 'jan 1 2020', '1'); // the last of them, which has still to be drawn
+    await words(page).fill('');
+    await page.getByText('1,001 entries').waitFor();
+    await page.evaluate(() => dispatchEvent(new Event('beforeprint')));
+    assert.deepEqual(await now(), [1001, height]);
+    const order = await page.$$eval('.journal-card[data-id]', (all) => all.slice(-2).map((node) => node.ariaLabel.slice(0, 27)));
+    assert.deepEqual(order, ['Thursday, January 2, 2020, ', 'Wednesday, January 1, 2020,']);
+    assert.deepEqual(page.errors, []);
+  },
+
+  async 'the connection going and coming reads nothing again'() {
+    const page = await open('#journal', { days: DAYS });
+    const said = (...whats) => page.evaluate(async (all) => {
+      const { hinder } = await import('/js/data/arrival.js');
+      for (const what of all) { hinder(what); await new Promise((resolve) => { setTimeout(resolve, 200); }); }
+      return window.reads.journals ?? 0;
+    }, whats);
+    await page.evaluate(() => { window.reads = {}; });
+    assert.equal(await said('offline', null, 'trouble', null), 0);
+  },
+
   async 'it fits every width, with the names unfolded'() {
     const page = await open('#journal', { days: [...DAYS, { date: '2026-10-01', tags: ['w'.repeat(190)], page: [{ text: `low${'x'.repeat(300)}` }] }] });
     await press(page, 'Filter');

@@ -25,6 +25,8 @@ Where the same record is changed on two devices, each field takes the side that 
 
 To test: `tests/supabase.sh`, then `node tests/run.cjs accounts`. `node tests/gate.test.cjs` and `node tests/status.test.cjs` need only a browser.
 
+Images of an open day are fetched first, the rest after them. `getStatus().coming` counts those on the way, `left` only unsent changes. While someone writes, changes are sent about every ten seconds, and at once when the page is hidden.
+
 ## The sign-in library
 
 `js/vendor/supabase-auth.js` is `AuthClient` of [@supabase/auth-js](https://www.npmjs.com/package/@supabase/auth-js) 2.121.0 in one file, used by `js/account/server.js` alone. To bring in another version, in an empty folder outside the repository:

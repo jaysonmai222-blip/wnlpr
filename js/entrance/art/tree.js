@@ -111,6 +111,7 @@ export function paintTree(layout) {
     const own = sheet(layout);
     paintBranch({ ...brush, ctx: own.getContext('2d') }, l);
     stampSheet(far.ctx, own, l.limb.wash);
+    own.width = 0; // gives its memory back at once; on a sharp screen that is tens of MB
   }
   // The dark tree is dry-brushed; keep the pale limbs from showing through its streaks.
   for (const l of main) clearBehind(far, l.painted, 0.6);

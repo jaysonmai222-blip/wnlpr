@@ -281,7 +281,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, b
   const result = el('p', { class: 'journal-result' }, status, figure, tally);
 
   const byHand = bound(words.pnl, input({ placeholder: 'Not recorded' }), 'pnlCents', {
-    parse: parseMoney, show: editMoney, hint: 'Leave empty if unrecorded. $0 means a recorded break-even day.',
+    parse: parseMoney, show: editMoney, hint: 'After commissions. Leave empty if unrecorded. $0 means a recorded break-even day.',
   });
   const sum = el('output', { class: 'journal-sum' });
   const from = el('span', { class: 'ui-hint' });
