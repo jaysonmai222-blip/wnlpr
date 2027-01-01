@@ -34,12 +34,17 @@
 
 /* ---------- The curve ---------- */
 
-.performance-curve { position: relative; height: clamp(220px, 34vh, 320px); margin-block: 1.5rem; cursor: crosshair; touch-action: pan-y; -webkit-tap-highlight-color: transparent; }
+.performance-course { margin-block: 1.5rem; }
+.performance-caption { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .75rem; margin-bottom: .6rem; }
+.performance-title { margin: 0; color: var(--ink-soft); font: 400 .9375rem / 1.4 var(--serif); letter-spacing: .03em; }
+.performance-origin { color: var(--flat); font-size: .8125rem; }
+
+.performance-curve { position: relative; height: clamp(220px, 34vh, 320px); cursor: crosshair; touch-action: pan-y; -webkit-tap-highlight-color: transparent; }
 .performance-curve:focus { outline: none; }
 .performance-curve:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 .performance-plot { display: block; width: 100%; height: 100%; }
 .performance-line { stroke: var(--line-soft); }
-.performance-line.is-zero { stroke: rgb(22 19 15 / .42); }
+.performance-line.is-base { stroke: rgb(22 19 15 / .42); }
 .performance-label { fill: var(--flat); font: 400 .8125rem var(--serif); }
 .performance-wash { fill: rgb(22 19 15 / .05); }
 .performance-ink { fill: none; stroke: var(--ink); stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; }
@@ -63,7 +68,7 @@
 
 .performance-form { display: grid; gap: 1.25rem; }
 
-@media (max-width: 760px) {
+@media (max-width: 1020px) {
   .performance-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 1.1rem; }
   .performance-figures > div:nth-child(odd) { padding-left: 0; border-left: 0; }
   .performance-value { font-size: 1.1875rem; }

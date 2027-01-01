@@ -6,6 +6,7 @@ import { DataError } from '../../data/errors.js';
 import { editMoney, formatMoney, parseMoney } from '../../data/money.js';
 import { performance } from '../../data/results.js';
 import { journals, settings, subscribe } from '../../data/store.js';
+import { leftWithoutPnl } from '../journal/wording.js';
 import { button, el, emptyState, errorState, field, input, loading, notify, openDialog } from '../../ui.js';
 import { createCurve } from './curve.js';
 
@@ -93,19 +94,20 @@ export function createPerformance() {
   }, { kind: 'quiet', 'aria-label': label, dataset: { range: key }, 'data-browse': true }));
 
   const start = createFigure('Starting balance');
-  const equity = createFigure('Current equity');
+  const equity = createFigure('Equity from trading');
   const net = createFigure('Net P&L');
   const growth = createFigure('Return');
   const ratio = createFigure('Average R:R');
   const average = createFigure('Average R per trade');
   const curve = createCurve();
+  const gaps = el('p', { class: 'performance-left' });
   const nothing = el('div', { class: 'performance-nothing' });
   const leftOut = el('p', { class: 'performance-left' });
 
   const content = el('div', { hidden: true },
     el('div', { class: 'performance-ranges', role: 'group', 'aria-label': 'Period' }, choices),
     el('dl', { class: 'performance-figures' }, [start, equity, net, growth].map(({ node }) => node)),
-    curve.node, nothing,
+    gaps, curve.node, nothing,
     el('dl', { class: 'performance-figures is-ratios' }, [ratio, average].map(({ node }) => node)),
     leftOut);
   const empty = el('div', { hidden: true }, emptyState('No trading results yet.', 'The curve begins with the first P&L in the Journal.'));
@@ -119,7 +121,8 @@ export function createPerformance() {
   function render() {
     if (!days) return;
     const from = RANGES[range][1]();
-    const all = performance(days, { from, startCents });
+    // Every period ends today: what is dated later has not happened yet.
+    const all = performance(days, { from, to: today(), startCents });
     for (const choice of choices) choice.setAttribute('aria-pressed', String(choice.dataset.range === range));
     balance.textContent = startCents === null ? 'Set starting balance' : 'Edit starting balance';
 
@@ -130,15 +133,24 @@ export function createPerformance() {
 
     const isSet = startCents !== null;
     start.set(isSet ? formatMoney(all.openingCents) : 'Not set', { mark: isSet ? '' : 'none', small: isSet && from ? `at the start of ${formatDate(from)}` : '' });
-    equity.set(isSet ? formatMoney(all.equityCents) : '–', { small: isSet ? '' : 'needs a starting balance' });
+    equity.set(isSet ? formatMoney(all.equityCents) : '–', { small: isSet ? 'starting balance plus realized P&L, no deposits or payouts' : 'needs a starting balance' });
     if (all.netCents === null) net.set('Nothing recorded', { mark: 'none' });
     else net.set(formatMoney(all.netCents, { sign: true }), { mark: tone(all.netCents) });
     growth.set(all.growth === null ? '–' : percent(all.growth), {
       mark: tone(all.growth), small: isSet ? (all.openingCents > 0 ? '' : 'nothing was left to grow from') : 'needs a starting balance',
     });
 
+    const [missing, before] = [leftWithoutPnl(all.missing), isSet ? leftWithoutPnl(all.missingBefore) : ''];
+    const lacking = [
+      missing && `${isSet ? 'Net P&L, equity and return' : 'Net P&L'}: ${missing}.`,
+      before && `Before this period, and so in the equity: ${before}.`,
+      all.laterDays && `${plural(all.laterDays, 'journal')} dated after today left out.`,
+    ].filter(Boolean);
+    gaps.hidden = !lacking.length;
+    gaps.textContent = lacking.join(' ');
+
     curve.node.hidden = !all.points.length;
-    if (all.points.length) curve.set(all.points);
+    if (all.points.length) curve.set(all.points, all.openingCents);
     nothing.hidden = all.points.length > 0;
     nothing.replaceChildren(el('p', { class: 'performance-quiet' }, 'No P&L is recorded in this period.'));
 
