@@ -1524,7 +1524,8 @@ const tests = {
       ['journals', { ...whole, date: '2026-11-01', page: 'hello' }], ['journals', { ...whole, date: '2026-11-02', page: [null] }], ['journals', { ...whole, date: '2026-11-03', pnlCents: '12.5x' }],
       ['journals', { ...whole, date: '2026-11-04', tags: 'x' }], ['trades', { journalId: day.id, pnlCents: '5' }], ['trades', { order: 0 }], ['images', { kind: 'page' }],
       ['transactions', { type: 'zzz', amountCents: '7', date: null }], ['tags', { key: 'other' }], ['settings', { startingBalanceCents: 'abc' }], ['backtests', { ...whole, date: 'soon' }],
-    ].map(([store, data], i) => ({ store, id: `bad${i}`, base: null, data: data?.constructor === Object ? { id: `bad${i}`, ...data } : data }));
+    ].map(([store, data], i) => ({ store, // z, so that no random id ever looks like one of these
+      id: `zbad${i}`, base: null, data: data?.constructor === Object ? { id: `zbad${i}`, ...data } : data }));
     const good = [
       // As an older version might have left it, and as a newer one might: fields missing, unknown or longer than can be typed.
       { store: 'journals', id: 'bare', base: null, data: { id: 'bare', date: '2026-12-05' } },
@@ -1545,15 +1546,15 @@ const tests = {
     await b.evaluate(() => transactions.create({ type: 'expense', amountCents: 700, date: '2026-12-02', category: 'Resets' }));
     await sync(b, a);
     await same(a, b);
-    const { said: kept } = await direct('/rest/v1/records?select=id,data&id=like.bad*', { token });
+    const { said: kept } = await direct('/rest/v1/records?select=id,data&id=like.zbad*', { token });
     assert.deepEqual(kept.map(({ id, data }) => JSON.stringify([id, data])).length, bad.length);
     for (const { id, data } of bad) assert.deepEqual(kept.find((row) => row.id === id).data, data);
 
     // Put right by whoever made it, it comes in with what belongs to it.
-    const rev = said.find(({ id }) => id === 'bad5').rev;
-    await pushAs(token, [{ store: 'trades', id: 'child', base: null, data: { id: 'child', journalId: 'bad5' } }]);
+    const rev = said.find(({ id }) => id === 'zbad5').rev;
+    await pushAs(token, [{ store: 'trades', id: 'child', base: null, data: { id: 'child', journalId: 'zbad5' } }]);
     await sync(a);
-    await pushAs(token, [{ store: 'journals', id: 'bad5', base: rev, data: { ...whole, id: 'bad5', date: '2026-12-20' } }]);
+    await pushAs(token, [{ store: 'journals', id: 'zbad5', base: rev, data: { ...whole, id: 'zbad5', date: '2026-12-20' } }]);
     await sync(a, b);
     assert.ok((await same(a, b)).trades.some(({ id }) => id === 'child'));
   },
