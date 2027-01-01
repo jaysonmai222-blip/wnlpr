@@ -90,5 +90,28 @@ export function formatDate(date, style = 'medium') {
   const day = WEEKDAYS[weekday(y, m, d)];
   if (style === 'weekday') return day.slice(0, 3);
   if (style === 'long') return `${day}, ${MONTHS[m - 1]} ${d}, ${y}`;
-  return `${MONTHS[m - 1].slice(0, 3)} ${d}, ${y}`;
+  const short = `${MONTHS[m - 1].slice(0, 3)} ${d}`;
+  return style === 'short' ? short : `${short}, ${y}`;
+}
+
+/** Calls back when the day has changed, also after the machine has slept. Gives what stops it. */
+export function onNewDay(tell) {
+  let now = today();
+  let timer = 0;
+  function watch() {
+    clearTimeout(timer);
+    const date = new Date();
+    timer = setTimeout(watch, new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1) - date + 50);
+    if (now === today()) return;
+    now = today();
+    tell(now);
+  }
+  // Timers sleep with the machine, so a page coming back into view looks for itself.
+  const seen = () => !document.hidden && watch();
+  document.addEventListener('visibilitychange', seen);
+  watch();
+  return () => {
+    clearTimeout(timer);
+    document.removeEventListener('visibilitychange', seen);
+  };
 }

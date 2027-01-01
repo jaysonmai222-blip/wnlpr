@@ -3,7 +3,7 @@
 
 import { arrival, arrivalWords, onArrival } from '../data/arrival.js';
 import { journalBook, journals } from '../data/store.js';
-import { WEEKDAYS, addMonths, formatDate, isMonth, monthGrid, today } from '../data/dates.js';
+import { WEEKDAYS, addDays, addMonths, formatDate, isMonth, monthGrid, onNewDay, today } from '../data/dates.js';
 import { formatMoney, shortMoney } from '../data/money.js';
 import { summarise } from '../data/results.js';
 import { ARROW, drawing } from '../app/marks.js';
@@ -149,6 +149,40 @@ function createDay(date, onclick) {
   };
 }
 
+/** One week beside its days, or below them where there is no room: all seven, those of the next month too. */
+function createWeek([{ date: first, inMonth: startsHere }, , , , , , { date: last, inMonth: endsHere }], onclick) {
+  const when = el('span', { class: 'calendar-when' });
+  const amount = el('span', { class: 'calendar-amount' });
+  const count = el('span');
+  const left = el('span');
+  const node = el('button', { type: 'button', class: 'calendar-sum', 'data-browse': true, onclick: () => onclick(first, last) },
+    when, amount, count, left);
+  const crosses = !startsHere || !endsHere;
+  return {
+    node,
+    crosses,
+    /** sum: null while journals may be missing. A week without a journal is left empty. */
+    set(sum, now) {
+      const days = sum && sum.winningDays + sum.losingDays + sum.neutralDays + sum.unrecordedDays;
+      node.hidden = !days;
+      if (!days) return;
+      const soFar = now <= last && 'so far';
+      const money = sum.pnlCents == null ? '' : formatMoney(sum.pnlCents, { sign: true });
+      const counted = [sum.tradeCount && plural(sum.tradeCount, 'trade'), plural(days, 'day')].filter(Boolean).join(', ');
+      const open = [sum.unrecordedDays && plural(sum.unrecordedDays, 'journal'), sum.unrecordedTrades && plural(sum.unrecordedTrades, 'trade')]
+        .filter(Boolean).join(', ');
+      const missing = open && `${open} without P&L`; // shorter than at the month, for the narrow column
+      setText(when, [crosses ? `${formatDate(first, 'short')} – ${formatDate(last, 'short')}` : 'Week', soFar].filter(Boolean).join(', '));
+      when.classList.toggle('is-plain', !crosses && !soFar);
+      setText(amount, money);
+      setText(count, counted);
+      setText(left, missing);
+      node.setAttribute('aria-label', [`Week of ${formatDate(first)} to ${formatDate(last)}`, soFar,
+        money || 'no P&L recorded', counted, missing].filter(Boolean).join(', '));
+    },
+  };
+}
+
 function createLegend() {
   const item = (mark, text) => el('li', {}, el('span', { class: `calendar-key is-${mark}` }, mark === 'today' && ring()), text);
   return el('ul', { class: 'calendar-legend', 'aria-label': 'What the marks mean' },
@@ -166,6 +200,7 @@ export function createSection({ body, go, detail }) {
   let state = null; // whether they are all here: see arrival()
   let byDate = new Map();
   let days = new Map(); // date -> its cell
+  let sumsOfWeeks = []; // { first, last, week }, one for each row
   let chosen = null; // the one day of the grid that Tab stops at
   let wanted = null; // a day to focus once its month is there
   let gone = false;
@@ -202,7 +237,8 @@ export function createSection({ body, go, detail }) {
   const weeks = el('tbody');
   const table = el('table', { class: 'calendar-grid', role: 'grid', 'aria-labelledby': heading.id, onkeydown },
     el('thead', {}, el('tr', {}, WEEKDAYS.map((name) => (
-      el('th', { scope: 'col', 'aria-label': name }, name.slice(0, 3)))))),
+      el('th', { scope: 'col', 'aria-label': name }, name.slice(0, 3)))),
+      el('th', { scope: 'col', class: 'calendar-week' }, 'Week'))),
     weeks);
   table.addEventListener('focusin', ({ target }) => target.dataset.date && choose(target.dataset.date));
 
@@ -257,7 +293,8 @@ export function createSection({ body, go, detail }) {
     back.set();
     forward.set();
     days = new Map();
-    weeks.replaceChildren(...monthGrid(month).map((week) => el('tr', {}, week.map(({ date, inMonth }) => {
+    sumsOfWeeks = monthGrid(month).map((all) => ({ all, first: all[0].date, last: all[6].date, week: createWeek(all, chooseWeek) }));
+    weeks.replaceChildren(...sumsOfWeeks.map(({ all, week }) => el('tr', {}, all.map(({ date, inMonth }) => {
       const number = String(Number(date.slice(8)));
       if (!inMonth) {
         return el('td', { class: 'calendar-outside', 'aria-label': formatDate(date, 'long'), 'aria-disabled': 'true' }, number);
@@ -265,7 +302,7 @@ export function createSection({ body, go, detail }) {
       const day = createDay(date, () => open(date));
       days.set(date, day);
       return el('td', {}, day.node);
-    }))));
+    }), el('td', { class: 'calendar-week' }, week.node))));
     const first = [wanted, chosen, now].find((date) => days.has(date)) ?? `${month}-01`;
     choose(first);
     if (hadFocus || wanted === first) days.get(first).node.focus({ preventScroll: hadFocus });
@@ -278,6 +315,8 @@ export function createSection({ body, go, detail }) {
     if (month !== monthAsked()) buildMonth();
     toToday.classList.toggle('is-here', month === now.slice(0, 7));
     for (const [date, day] of days) day.set(byDate.get(date), date === now, Boolean(state));
+    for (const { first, last, week } of sumsOfWeeks) week.set(state ? null : summarise(list, first, last), now);
+    wholeWeeks.hidden = !sumsOfWeeks.some(({ week }) => week.crosses && !week.node.hidden);
     if (state) monthly.clear();
     else monthly.set(summarise(list, `${month}-01`, `${month}-31`));
     renderPeriod();
@@ -345,6 +384,33 @@ export function createSection({ body, go, detail }) {
     typing = setTimeout(renderPeriod, TYPING);
   }
 
+  function chooseWeek(...ends) {
+    choice = null;
+    dates = ends;
+    [from, to].forEach(({ control }, i) => { control.value = ends[i]; });
+    clearTimeout(typing);
+    renderPeriod();
+    periodTitle.focus({ preventScroll: true });
+    period.scrollIntoView({ block: 'start' });
+  }
+
+  /** The journals of a stretch no longer than a week, each a way to its page. */
+  function renderEntries(start, end) {
+    const isShort = start && end && end <= addDays(start, 6);
+    const found = isShort ? list.filter(({ date }) => date >= start && date <= end).sort((a, b) => (a.date < b.date ? -1 : 1)) : [];
+    const lines = found.map(({ date, result: { pnlCents, tradeCount, unrecorded } }) => [date,
+      `${formatDate(date, 'weekday')}, ${formatDate(date, 'short')}`,
+      pnlCents == null ? 'P&L not recorded' : formatMoney(pnlCents, { sign: true }),
+      [tradeCount && plural(tradeCount, 'trade'), withoutPnl(unrecorded)].filter(Boolean).join(', ')]);
+    entries.hidden = !lines.length;
+    const written = JSON.stringify(lines);
+    if (written === entries.dataset.written) return; // the focus stays where it is
+    entries.dataset.written = written;
+    entries.replaceChildren(...lines.map(([date, ...parts]) => el('li', {},
+      el('button', { type: 'button', class: 'calendar-entry', 'data-browse': true, 'aria-label': parts.filter(Boolean).join(', '),
+        onclick: () => go('journal', date) }, parts.map((part) => el('span', {}, part))))));
+  }
+
   function renderPeriod() {
     if (choice) {
       const range = PERIODS[choice][1](now.slice(0, 7));
@@ -362,25 +428,31 @@ export function createSection({ body, go, detail }) {
     const reversed = !unfinished.some(Boolean) && start && end && start > end;
     from.setError(unfinished[0]);
     to.setError(reversed ? 'This date must not be before the first one.' : unfinished[1]);
-    if (state || reversed || unfinished.some(Boolean)) sums.clear();
+    const isUnknown = state || reversed || unfinished.some(Boolean);
+    if (isUnknown) sums.clear();
     else sums.set(summarise(list, start || null, end || null));
+    renderEntries(...(isUnknown ? [] : [start, end]));
   }
 
+  const entries = el('ul', { class: 'calendar-entries', 'aria-label': 'Journals of this period', hidden: true });
+  const periodTitle = el('h2', { class: 'calendar-subtitle', id: 'calendar-period', tabIndex: -1 }, 'Selected period');
   const period = el('section', { class: 'calendar-period', 'aria-labelledby': 'calendar-period' },
-    el('h2', { class: 'calendar-subtitle', id: 'calendar-period' }, 'Selected period'),
+    periodTitle,
     el('div', { class: 'calendar-range' }, from.node, to.node,
       el('div', { class: 'calendar-choices', role: 'group', 'aria-label': 'Quick choices' }, choices)),
-    sums.node);
+    sums.node, entries);
 
   // ---------- Reading ----------
 
   const nothing = el('div', { class: 'calendar-nothing' }, emptyState('No journals yet.',
     'Choose a day to write its first one.'));
   const coming = el('p', { class: 'ui-text calendar-coming', role: 'status', hidden: true });
+  const wholeWeeks = el('p', { class: 'calendar-whole' },
+    'A week counts all its seven days, also those of the month before or after. The month counts only its own.');
   const content = el('div', { class: 'calendar-content' }, coming,
     el('section', { class: 'calendar-overview', 'aria-labelledby': heading.id },
       el('div', { class: 'calendar-head' }, toToday, back.node, heading, forward.node),
-      monthly.node, table, createLegend()),
+      monthly.node, table, createLegend(), wholeWeeks),
     nothing, period);
   const place = el('div');
   body.append(el('div', { class: 'calendar-page' }, el('h1', { class: 'calendar-title' }, 'CALENDAR'), place));
@@ -406,25 +478,10 @@ export function createSection({ body, go, detail }) {
 
   // ---------- The clock ----------
 
-  let midnight = 0;
-
-  function watchClock() {
-    clearTimeout(midnight);
-    const date = new Date();
-    midnight = setTimeout(watchClock, new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1) - date + 50);
-    if (now === today()) return;
-    now = today();
-    render();
-  }
-
-  // Timers sleep with the machine, so a page coming back into view looks for itself.
-  const seen = () => !document.hidden && watchClock();
-
-  document.addEventListener('visibilitychange', seen);
+  const stopClock = onNewDay((date) => { now = date; render(); });
   // Images say nothing of a result, and the other records are not shown here at all.
   const unsubscribe = journalBook.subscribe(({ store }) => store !== 'images' && load());
   const stopArrival = onArrival(load);
-  watchClock();
   load();
 
   return {
@@ -436,8 +493,7 @@ export function createSection({ body, go, detail }) {
       gone = true;
       unsubscribe();
       stopArrival();
-      document.removeEventListener('visibilitychange', seen);
-      clearTimeout(midnight);
+      stopClock();
       clearTimeout(typing);
     },
   };

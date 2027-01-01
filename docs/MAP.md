@@ -55,6 +55,7 @@ Tests are `tests/<name>.test.cjs`.
 | What a record may hold, and how long it may be | `js/data/schema.js` | data |
 | The database in the browser | `js/data/database.js`; a new step in `MIGRATIONS` of `js/data/schema.js` | data |
 | Limits of an account | `supabase/limits.sql`, see `supabase/README.md` | accounts |
+| Link preview, icons, manifest, lost addresses | `index.html`, `preview.jpg`, `manifest.webmanifest`, `robots.txt`, `404.html` | platform |
 | Privacy page | `privacy.html`, `css/privacy.css` | accounts |
 | Releases: what is live and what is waiting | `docs/STATUS.md`; headers `vercel.json`, what stays off the site `.vercelignore` | platform |
 
@@ -68,9 +69,9 @@ Each of these is in one place only.
 | --- | --- |
 | Reading and writing records | `js/data/store.js`, never IndexedDB itself |
 | Money | `js/data/money.js`: `parseMoney()`, `formatMoney()`, `shortMoney()`, `editMoney()` |
-| Dates | `js/data/dates.js`: `today()`, `isDate()`, `formatDate()`, `addDays()`, `addMonths()`, `monthGrid()` |
-| Results | `js/data/results.js`: `dayResult()`, `summarise()`, `totals()`, `realizedR()`, `performance()` |
-| Words for a day and its result | `js/sections/journal/wording.js`: `count()`, `dateParts()`, `isPlausible()` |
+| Dates | `js/data/dates.js`: `today()`, `isDate()`, `formatDate()`, `addDays()`, `addMonths()`, `monthGrid()`, `onNewDay()` |
+| Results | `js/data/results.js`: `dayResult()`, `summarise()`, `totals()`, `realizedR()`, `performance()`, `breakdown()` |
+| Words for a day and its result | `js/sections/journal/wording.js`: `count()`, `dateParts()`, `isPlausible()`, `fold()` for searching |
 | Elements and fields | `js/app/ui.js`: `el()`, `button()`, `field()`, `input()`, `textarea()`, `select()` |
 | Dialogs and notices | `js/app/ui.js`: `openDialog()`, `confirm()`, `openPicture()`, `notify()` |
 | Loading, empty and failed | `js/app/ui.js`: `loading()`, `emptyState()`, `errorState()`, `sayable()` |

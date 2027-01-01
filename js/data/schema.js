@@ -2,7 +2,7 @@
 
 import { DataError } from './errors.js';
 import { isDate } from './dates.js';
-import { MONEY_LIMIT } from './money.js';
+import { MONEY_LIMIT, plainDashes } from './money.js';
 
 export const EXPENSE_CATEGORIES = ['Prop firm purchases', 'Activations', 'Resets', 'Subscriptions',
   'Trading software', 'Data feeds', 'Equipment', 'Other'];
@@ -137,10 +137,12 @@ const words = field([], (value, name) => {
   return [...kept.values()];
 });
 
+// signed: an R, which may also be written as it is shown here: '+2.00R'.
 const decimal = (signed) => field('', (value, name) => {
   if (value === null) return '';
   if (typeof value !== 'string') throw invalid(name, `${named(name)} must be text.`);
-  const typed = value.trim().replace(/^−/, '-');
+  let typed = plainDashes(value.trim());
+  if (signed) typed = typed.replace(/^\+(?=[\d.])/, '').replace(/([\d.])\s*R$/i, '$1');
   if (!typed) return '';
   const plain = /^-?(\d+|\d{1,3}(,\d{3})+)?(\.\d*)?$/.test(typed) && /\d/.test(typed);
   if (!plain || typed.length > 40 || (!signed && typed[0] === '-')) {

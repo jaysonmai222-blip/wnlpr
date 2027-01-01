@@ -162,7 +162,7 @@ export function createPage({ book: { images, words }, journalId, value, onchange
   }
   function picture(id) {
     const url = pictures.get(id)?.url;
-    if (!url) return [el('span', { class: 'page-missing' }, 'This image is not on this device.'), removal()];
+    if (!url) return [el('span', { class: 'page-missing' }, 'This image is not on this device yet.'), removal()];
     return [el('button', { type: 'button', class: 'page-open', 'data-browse': true, 'aria-label': 'See the image larger' },
       el('img', { src: url, alt: '', draggable: false })), removal()];
   }

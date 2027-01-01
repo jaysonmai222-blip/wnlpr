@@ -22,3 +22,7 @@ export const leftWithoutPnl = ({ unrecordedDays, unrecordedTrades }) => [
 
 /** A year being typed is 0002, then 0020, then 0202: real days, but nobody means them. */
 export const isPlausible = (date) => isDate(date) && date >= '1900';
+
+/** For comparing what is searched for: capitals, and the curly signs that phones put in, make no difference.
+ *  As long as the text was, nearly always. */
+export const fold = (text = '') => text.normalize('NFC').toLowerCase().replace(/[‘’]/g, '\'').replace(/[“”]/g, '"').replace(/[−–]/g, '-');

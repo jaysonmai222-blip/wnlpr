@@ -122,7 +122,7 @@ const tests = {
         document.querySelector('.calendar-day').closest('td').cellIndex,
         document.querySelectorAll('.calendar-day').length,
         document.querySelectorAll('tbody tr').length,
-        [...document.querySelectorAll('tbody tr')].every((row) => row.cells.length === 7),
+        [...document.querySelectorAll('tbody tr')].every((row) => row.cells.length === 8),
       ]);
       assert.deepEqual(got, [lead, length, weeks, true], name);
     }
@@ -262,6 +262,50 @@ const tests = {
     assert.equal(await page.locator('.calendar-overview .is-pnl .calendar-note').isVisible(), false);
   },
 
+  async 'a week adds up all its days, whichever month they are in, and opens below with its entries'() {
+    const { other, page } = await open({
+      '2026-11-30': [20000], '2026-12-01': [10000, -4000], '2026-12-04': [null], // one week, two months
+      '2026-12-07': [0], '2026-12-14': [-5000, null], '2026-12-22': [null, null],
+    }, '2026-12');
+    const weeks = () => page.locator('tbody .calendar-week').evaluateAll((all) => all.map((cell) => (
+      [...cell.querySelectorAll('.calendar-sum:not([hidden]) > span')].filter((node) => node.textContent).map((node) => node.textContent))));
+    const split = ['Nov 29 – Dec 5', '+$260.00', '4 trades, 3 days', '1 journal, 1 trade without P&L'];
+    assert.deepEqual(await weeks(), [split,
+      ['Week', '$0.00', '1 trade, 1 day'],
+      ['Week, so far', '−$50.00', '2 trades, 1 day', '1 trade without P&L'],
+      ['Week, so far', '2 trades, 1 day', '1 journal, 2 trades without P&L'],
+      []]);
+    assert.equal(await value(page, 'overview', 'pnl'), '+$10.00'); // the month is only its own
+    assert.ok(await page.locator('.calendar-whole').isVisible());
+    assert.equal(await page.locator('.calendar-sum').first().getAttribute('aria-label'),
+      `Week of Nov 29, 2026 to Dec 5, 2026, ${split.slice(1).join(', ')}`);
+
+    await page.locator('.calendar-sum').first().press('Enter');
+    assert.deepEqual([await page.getByLabel('From', { exact: true }).inputValue(), await page.getByLabel('To', { exact: true }).inputValue()], ['2026-11-29', '2026-12-05']);
+    assert.equal(await value(page, 'period', 'pnl'), '+$260.00');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'calendar-period');
+    const entries = () => page.locator('.calendar-entry').evaluateAll((all) => all.map((node) => node.ariaLabel));
+    assert.deepEqual(await entries(), ['Mon, Nov 30, +$200.00, 1 trade', 'Tue, Dec 1, +$60.00, 2 trades',
+      'Fri, Dec 4, P&L not recorded, 1 trade, 1 trade without P&L']);
+    await page.locator('.calendar-entry').first().click();
+    await journal(page, '2026-11-30');
+    await page.goBack();
+    await page.locator('.calendar-entry').first().waitFor();
+
+    await other.evaluate(async () => store.journals.remove((await store.journals.byDate('2026-12-07')).id));
+    await page.waitForFunction(() => document.querySelectorAll('.calendar-sum')[1].hidden);
+    await page.click('[data-period="year"]');
+    assert.equal(await page.locator('.calendar-entries').isVisible(), false);
+
+    // The same week seen from the other month; the days keep their place where the week is a line below.
+    await page.evaluate(() => { location.hash = '#calendar/2026-11'; });
+    await month(page, 'November 2026');
+    assert.deepEqual((await weeks()).at(-1), split);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const [day, week] = await Promise.all([cell(page, '2026-11-30'), page.locator('.calendar-sum').last()].map((one) => one.boundingBox()));
+    assert.ok(week.y >= day.y + day.height - 1 && week.width > 300 && week.height >= 40, JSON.stringify([day, week]));
+  },
+
   async 'nothing recorded is said, not counted'() {
     const page = await calendar(await context());
     assert.equal(await value(page, 'overview', 'pnl'), 'Nothing recorded');
@@ -347,7 +391,7 @@ const tests = {
         await page.evaluate((to) => { location.hash = `#calendar/${to}`; }, at);
         await page.waitForSelector(`[data-date="${at}-01"]`);
         const wrong = await page.evaluate(() => {
-          const written = [...document.querySelectorAll('.calendar-page :is(h1, h2, dt, dd, th, .calendar-number, .calendar-full, .calendar-short, .calendar-outside, .ui-button)')]
+          const written = [...document.querySelectorAll('.calendar-page :is(h1, h2, dt, dd, th, .calendar-sum > span, .calendar-entry > span, .calendar-whole, .calendar-number, .calendar-full, .calendar-short, .calendar-outside, .ui-button)')]
             .map((node) => { const range = document.createRange(); range.selectNodeContents(node); return { text: node.textContent, box: range.getBoundingClientRect() }; })
             .filter(({ box, text }) => text && box.width);
           const edge = document.querySelector('.calendar-page').getBoundingClientRect().right;

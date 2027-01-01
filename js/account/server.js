@@ -4,6 +4,7 @@ import { SUPABASE } from '../config.js';
 import { bookOf } from '../data/schema.js';
 import { account } from '../data/whose.js';
 import { checkRows } from '../data/check.js';
+import { setClock } from '../data/merge.js';
 
 const WAIT = 30000; // ms for an answer
 const WAIT_IMAGE = 180000;
@@ -107,6 +108,7 @@ async function call(path, options = {}, refused = null) {
   } catch (error) {
     throw new ServerError('offline', 'The account cannot be reached right now.', error);
   }
+  if (path.startsWith('/rest/')) setClock(Date.parse(response.headers.get('date'))); // Storage may answer from a cache
   if (response.ok) return response;
   const said = await response.json().catch(() => ({}));
   const detail = new Error(`${response.status} ${said.code ?? said.error ?? ''} ${said.message ?? ''}`);

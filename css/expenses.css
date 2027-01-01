@@ -3,7 +3,7 @@
 .expenses { color: var(--ink); font: 400 1rem / 1.5 var(--serif); font-variant-numeric: tabular-nums lining-nums; }
 .expenses [hidden] { display: none; }
 .expenses :is(p, dl, dd, ul) { margin: 0; padding: 0; }
-.expenses-heading:focus { outline: none; } /* it takes the focus only when a pressed button has gone */
+:is(.expenses-heading, .performance-heading):focus { outline: none; } /* they take the focus only from a pressed button */
 
 .expenses-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1.25rem 2rem; }
 .expenses-title { margin: 0; font: 400 var(--title) / 44px var(--serif); letter-spacing: .17em; }
@@ -13,7 +13,7 @@
 .expenses-totals {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin-block: clamp(28px, 5vh, 52px) clamp(40px, 7vh, 72px) !important;
+  margin-block: clamp(24px, 4vh, 44px) 0 !important;
   border-block: 1px solid var(--line);
   container-type: inline-size;
 }
@@ -29,12 +29,39 @@
   white-space: nowrap;
 }
 
+.expenses-aside { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 1.25rem; min-height: 44px; margin-block: .35rem clamp(16px, 3vh, 32px); color: var(--flat); font-size: .875rem; }
+.expenses-aside > .ui-button { margin-inline: -.4em; color: var(--ink-soft); font-size: .8125rem; }
+
 /* ---------- Heading and filters ---------- */
 
 .expenses-history-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1.25rem; }
 :is(.expenses-heading, .performance-heading) { margin: 0; font: 400 1.25rem / 1.4 var(--serif); letter-spacing: .06em; }
 .expenses-count { color: var(--flat); font-size: .875rem; }
 .expenses .expenses-toggle { display: none; }
+.expenses-history { margin-bottom: clamp(40px, 7vh, 72px); }
+
+/* A line to write on, as the Journal has. */
+.expenses-search { display: flex; align-items: center; gap: .25rem .75rem; flex: 0 1 22rem; min-width: 0; margin-left: auto; }
+.expenses-search-words {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  outline: none;
+  background: none;
+  color: var(--ink);
+  font: 400 1rem / 1.5 var(--serif);
+  appearance: none;
+  -webkit-appearance: none;
+}
+.expenses-search-words::placeholder { color: var(--flat); opacity: 1; }
+.expenses-search-words::-webkit-search-cancel-button { display: none; }
+.expenses-search-words:focus { border-color: var(--ink); box-shadow: 0 1px 0 var(--ink); }
+.expenses-search > .ui-button { flex: none; color: var(--ink-soft); }
 
 .expenses-filters {
   display: grid;
@@ -81,9 +108,9 @@
 .expenses-hidden { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .9rem; margin-top: 1rem !important; }
 .expenses-hidden > span { min-width: 0; overflow-wrap: anywhere; }
 
-.expenses-aside { padding-top: 2.5rem !important; color: var(--flat); font-size: .875rem; }
 
 @media (hover: hover) {
+  .expenses-search-words:hover:not(:focus) { border-color: var(--line-strong); }
   .expenses-row-actions .ui-button:hover { color: var(--ink); }
   .expenses-row-actions .ui-button[data-action="delete"]:hover { color: var(--crimson-deep); }
 }
@@ -120,7 +147,7 @@
   .expenses-head .ui-actions { width: 100%; }
   .expenses-head .ui-button { flex: 1 1 8.5rem; padding-inline: .5em; }
 
-  .expenses-totals { grid-template-columns: minmax(0, 1fr); margin-bottom: 36px !important; }
+  .expenses-totals { grid-template-columns: minmax(0, 1fr); }
   .expenses-totals > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 1rem; padding: .8rem 0; }
   .expenses-totals > div + div { border-top: 1px solid var(--line-soft); border-left: 0; }
   .expenses-totals dd { margin: 0 0 0 auto; font-size: clamp(.875rem, calc(100cqi / (var(--longest) * .62)), 1.3125rem); }
@@ -144,11 +171,12 @@
   .expenses-history-head { align-items: center; }
   .expenses .expenses-toggle { display: inline-block; margin: 0 -.4em 0 auto; }
   .expenses .expenses-toggle[hidden] { display: none; }
+  .expenses-search { flex-basis: 100%; }
   .expenses-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: .5rem; }
   .expenses-filters:not(.is-open) { display: none; }
   .expenses-filters .ui-control { font-size: 1rem; } /* or iPhones zoom in */
   .expenses-filters > :is(.ui-field:first-child, .ui-field:nth-child(4)) { grid-column: 1 / -1; }
-  .expenses-ledger { margin-top: .75rem !important; }
+  .expenses-ledger { margin-top: .25rem !important; border-top: 0; } /* the line to write on is one already */
 }
 
 @media (max-width: 380px) {
@@ -165,3 +193,6 @@
 
 /* While the records are still being brought in from the account. */
 .expenses .expenses-coming { margin-top: .75rem; }
+
+/* It repeats the words looked for, however long. */
+.expenses-state { overflow-wrap: anywhere; }

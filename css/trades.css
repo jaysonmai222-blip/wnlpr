@@ -79,6 +79,7 @@
 
 .trade-foot { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1rem; padding-top: 1rem; border-top: 1px solid var(--line-soft); }
 .trade-foot .is-danger { margin-left: auto; }
+.trade-move { display: flex; flex-wrap: wrap; gap: 0 .5rem; margin-left: -.4em; }
 .trade-state { margin: 0; color: var(--flat); font-size: .875rem; }
 .trade-state.is-error { color: var(--loss); }
 

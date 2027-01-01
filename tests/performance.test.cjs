@@ -120,7 +120,7 @@ const tests = {
     assert.deepEqual([(await figures(page))['Net P&L'], (await figures(page))['Average R per trade'], await gaps.textContent()], ['+$550.00', '−1.00R',
       'Net P&L, equity and return: 1 journal without P&L left out, 2 trades without P&L. 2 journals dated after today left out.']);
     await choose(page, '30D'); // from December 2
-    assert.deepEqual([await figures(page).then((all) => [all['Starting balance'], all['Net P&L'], all['Equity from trading'], all.Return]), await gaps.textContent()],
+    assert.deepEqual([await figures(page).then((all) => [all['Opening balance'], all['Net P&L'], all['Equity from trading'], all.Return]), await gaps.textContent()],
       [['$10,100.00', '+$450.00', '$10,550.00', '+4.46%'], // 450 / 10,100
         'Net P&L, equity and return: 1 journal without P&L left out, 1 trade without P&L.'
         + ' Before this period, and so in the equity: 1 trade without P&L. 2 journals dated after today left out.']);
@@ -165,7 +165,7 @@ const tests = {
         });
       };
       const wide = size[0] > 600;
-      for (const [range, pattern, first, last] of [['7D', /^(Dec|Jan) \d{1,2}$/, 'Dec 28', 'Jan 4'],
+      for (const [range, pattern, first, last] of [['7D', /^(Dec|Jan) \d{1,2}$/, 'Dec 29', 'Jan 4'],
         ['30D', /^(Dec|Jan) \d{1,2}$/, 'Dec 6', 'Jan 4'], ['All', /^[A-Z][a-z]{2} \d{4}$/, 'Nov 2025', 'Jan 2027']]) {
         const { text, clash } = await dates(range);
         assert.deepEqual([text[0], text.at(-1), clash, new Set(text).size], [first, last, false, text.length], `${range} at ${size[0]}`);
@@ -180,10 +180,12 @@ const tests = {
     await seed(page, SAMPLE);
     await shows(page, 'Net P&L', '+$1,250.00');
     assert.deepEqual(await figures(page), {
-      'Starting balance': 'Not set', 'Equity from trading': '–', 'Net P&L': '+$1,250.00', Return: '–',
-      'Average R:R': '1 : 3.00', 'Average R per trade': '+1.25R', // 2, -1, 0, 4
+      'Opening balance': 'Not set', 'Equity from trading': '–', 'Net P&L': '+$1,250.00', Return: '–',
+      'Average P&L per trade': '+$41.67', 'Largest fall': '−$150.00', 'Average win to average loss': '3.00 : 1', 'Average R per trade': '+1.25R', // 2, -1, 0, 4
     });
-    assert.equal(await page.textContent('.performance-left:last-child'), 'Left out of the R figures: 1 without a P&L,'
+    assert.equal(await page.textContent('.is-ratios + .performance-left'),
+      'Left out of the average per trade and the groups below: +$1,000.00 from 1 day total typed by hand, 1 trade without a P&L.'
+      + ' Left out of the R figures: 1 without a P&L,'
       + ' 1 without an R or a stop to work it out from, 1 whose R says the opposite of the P&L.');
     assert.deepEqual(await page.locator('.expenses-totals dd').allTextContents(), ['$0.00', '$0.00', '$0.00']);
     const same = await page.evaluate(async () => {
@@ -226,7 +228,7 @@ const tests = {
     ]) {
       await choose(page, range);
       const now = await figures(page);
-      assert.deepEqual([now['Starting balance'], now['Net P&L'], now.Return, now['Average R per trade'], now['Equity from trading']],
+      assert.deepEqual([now['Opening balance'], now['Net P&L'], now.Return, now['Average R per trade'], now['Equity from trading']],
         [start, net, share, r, '$11,250.00'], range);
       assert.equal(await page.getAttribute(`[data-range="${range}"]`, 'aria-pressed'), 'true');
     }
@@ -234,7 +236,7 @@ const tests = {
     assert.equal(await page.inputValue('dialog input'), '10000');
     await page.fill('dialog input', '');
     await page.click('dialog [type=submit]');
-    await shows(page, 'Starting balance', 'Not set');
+    await shows(page, 'Opening balance', 'Not set');
   },
 
   async 'adding, editing and deleting a trade change it at once, also from another tab'() {
@@ -250,7 +252,7 @@ const tests = {
     })()`);
     await change("await trades.create(id, { pnlCents: -5000, r: '-0.5' });");
     await shows(page, 'Net P&L', '+$50.00');
-    await shows(page, 'Average R:R', '1 : 2.00');
+    await shows(page, 'Average win to average loss', '2.00 : 1');
     await change("await trades.update(second.id, { pnlCents: 0 });");
     await shows(page, 'Net P&L', '+$100.00');
     await shows(page, 'Average R per trade', '+0.50R');
@@ -284,6 +286,111 @@ const tests = {
     await page.keyboard.press('ArrowLeft');
     assert.equal(await curve(page).getAttribute('aria-valuetext'), 'Dec 10, 2026: Cumulative P&L +$1,400.00, that day +$300.00');
     assert.equal(await tip.isVisible(), true);
+  },
+
+  async 'the curve spans the whole period, level where nothing was traded'() {
+    const page = await open();
+    await seed(page, [['2026-12-10', 5000], ['2026-12-20', -2000]]);
+    await shows(page, 'Net P&L', '+$30.00');
+    const drawn = () => page.evaluate(() => {
+      const numbers = document.querySelector('.performance-ink').getAttribute('d').match(/-?[\d.]+/g).map(Number);
+      const line = document.querySelector('.performance-line');
+      const dates = [...document.querySelectorAll('.performance-label:not([dy])')].map((node) => node.textContent);
+      // M x y, H x, L x y, L x y, H x
+      return { from: numbers[0] - line.x1.baseVal.value, level: numbers[2] - numbers[0], to: line.x2.baseVal.value - numbers.at(-1), rest: numbers.at(-1) - numbers.at(-3), dates: [dates[0], dates.at(-1)] };
+    });
+    for (const [range, first, isLevel] of [['30D', 'Dec 2', true], ['90D', 'Oct 3', true], ['YTD', 'Jan 1', true], ['All', 'Dec 10', false]]) {
+      await choose(page, range);
+      const { from, level, to, rest, dates } = await drawn();
+      assert.ok(Math.abs(from) < 0.1 && Math.abs(to) < 0.1 && rest > 10, `${range} from edge to edge`);
+      assert.equal(level > 10, isLevel, range);
+      assert.deepEqual(dates, [first, 'Dec 31'], range);
+    }
+  },
+
+  async 'a period moves on at midnight while the page stays open'() {
+    const context = await newContext({ now: null, reducedMotion: 'reduce' });
+    await context.clock.install({ time: new Date(2026, 11, 30, 23, 59) });
+    const page = await context.newPage();
+    await page.goto(at('#expenses'));
+    await page.waitForSelector('.expenses-account:not([hidden])');
+    await seed(page, [['2026-12-24', 1000], ['2026-12-30', 200], ['2026-12-31', 50]]);
+    await shows(page, 'Net P&L', '+$12.00');
+    await choose(page, '7D');
+    await shows(page, 'Net P&L', '+$12.00');
+    await context.clock.fastForward(120000);
+    await shows(page, 'Net P&L', '+$2.50');
+    await choose(page, 'All');
+  },
+
+  async 'a small result is not shown as none, and a loss not as a gain'() {
+    const page = await open();
+    await page.evaluate(async () => (await import('/js/data/store.js')).settings.update({ startingBalanceCents: 5000000 }));
+    await seed(page, [['2026-12-01', null, [{ pnlCents: 100, r: '0.001' }]]]);
+    await shows(page, 'Return', '<0.01%');
+    await shows(page, 'Average R per trade', '<0.01R');
+    await seed(page, [['2026-12-02', -200]]);
+    await shows(page, 'Return', '>−0.01%');
+    await seed(page, [['2026-12-03', 100]]);
+    await shows(page, 'Return', '0%');
+  },
+
+  async 'the average per trade is early below thirty trades, and the largest fall says when'() {
+    const page = await open();
+    const notes = () => page.$$eval('.is-ratios > div', (all) => all.slice(0, 2).map((node) => [...node.querySelectorAll('dd:not([hidden])')].map((dd) => dd.textContent)));
+    await seed(page, [['2026-12-01', null, Array(29).fill({ pnlCents: 1000 })]]);
+    await shows(page, 'Average P&L per trade', '+$10.00');
+    assert.deepEqual(await notes(), [['+$10.00', 'early: only 29 trades so far'], ['$0.00', 'never below an earlier day']]);
+    await seed(page, [['2026-12-04', null, [{ pnlCents: -59000 }]]]);
+    await shows(page, 'Average P&L per trade', '−$10.00');
+    assert.deepEqual(await notes(), [['−$10.00', 'over 30 trades'], ['−$590.00', 'from the high of Dec 1, 2026 to Dec 4, 2026, day by day']]);
+  },
+
+  async 'the results by tag, session, instrument and weekday are folded away, and follow the period'() {
+    const page = await open();
+    await seed(page, [
+      ['2026-06-01', null, [{ pnlCents: 7000, instrument: 'ES' }]],
+      ['2026-12-28', null, [{ pnlCents: 20000, r: '2', instrument: 'NQ', session: 'London', tags: ['OTE', 'SMT'] },
+        { pnlCents: -10000, instrument: 'nq', tags: ['OTE'] }]],
+      ['2026-12-29', 50000, [{ instrument: 'NQ' }]],
+    ]);
+    await shows(page, 'Net P&L', '+$670.00');
+    const list = () => page.$$eval('.performance-groups > li', (all) => all.map((node) => node.textContent));
+    const fold = page.locator('.performance-breakdown > summary');
+    assert.equal(await page.locator('.performance-groups').isVisible(), false);
+    await fold.click({ trial: true }); // waits until the page can be used
+    await fold.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.performance-groups > li');
+    assert.deepEqual(await list(), ['SMT +$200.00 1 trade 100% won +2.00R on average',
+      'OTE +$100.00 2 trades 50% won +2.00R on average', 'No tag +$70.00 1 trade 100% won no R']);
+    assert.equal(await page.getByText('A trade with several tags counts under each of them.').isVisible(), true);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter'); // Instrument
+    assert.deepEqual(await list(), ['NQ +$100.00 2 trades 50% won +2.00R on average', 'ES +$70.00 1 trade 100% won no R']);
+    assert.equal(await page.getByText('A trade with several tags').isVisible(), false);
+    await choose(page, '7D');
+    assert.deepEqual(await list(), ['NQ +$100.00 2 trades 50% won +2.00R on average']);
+    await page.click('[data-grouping="weekday"]');
+    assert.deepEqual(await list(), ['Monday +$100.00 2 trades 50% won +2.00R on average']);
+    assert.match(await page.textContent('.is-ratios + .performance-left'), /groups below: \+\$500\.00 from 1 day total typed by hand, 1 trade without a P&L\./);
+    for (const [width, zoom] of [[320, 1], [390, 1], [390, 2], [1440, 1], [1440, 2]]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate((size) => { document.documentElement.style.fontSize = `${size * 100}%`; }, zoom);
+      await page.click('[data-grouping="tag"]');
+      assert.deepEqual(await page.evaluate(() => {
+        const edge = document.querySelector('.performance-groups').getBoundingClientRect().right;
+        return [...document.querySelectorAll('.performance-breakdown :is(span, button)')].filter((node) => node.getBoundingClientRect().right > edge + 1).map((node) => node.textContent);
+      }), [], `at ${width}, text ${zoom}`);
+      assert.ok(await page.$$eval('.performance-group', (all) => all.every((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getClientRects().length === 1;
+      })), `a short name in one piece at ${width}, text ${zoom}`);
+      if (process.env.PICTURES) await page.locator('.performance').screenshot({ path: `${process.env.PICTURES}/groups-${width}-${zoom}.png` });
+    }
   },
 
   async 'a range without results says so'() {

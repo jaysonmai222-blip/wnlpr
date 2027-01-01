@@ -61,7 +61,9 @@ function placeText({ w, h, clear }) {
 function layDistance({ distant }) {
   far.width = distant?.width ?? 0;
   far.height = distant?.height ?? 0;
-  if (distant) far.getContext('2d').drawImage(distant, 0, 0);
+  if (!distant) return;
+  far.getContext('2d').drawImage(distant, 0, 0);
+  distant.width = 0; // gives its memory back; it is not needed again
 }
 
 function stopMotion() {

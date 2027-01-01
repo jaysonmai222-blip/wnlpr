@@ -3,6 +3,7 @@
 // so Back finds it again and the address stays as it was.
 
 import { formatDate, isDate } from '../../data/dates.js';
+import { fold } from './wording.js';
 import { tagKey } from '../../data/schema.js';
 import { button, el, input } from '../../app/ui.js';
 import { pageOf } from '../../data/earlier.js';
@@ -21,8 +22,6 @@ const KINDS = [
   ['instruments', 'Instruments', (day, trades) => [...day.instruments, ...trades.map((trade) => trade.instrument)]],
 ];
 
-/** Capitals, and the curly signs that phones put in, make no difference. As long as the text was, nearly always. */
-const fold = (text) => text.normalize('NFC').toLowerCase().replace(/[‘’]/g, '\'').replace(/[“”]/g, '"').replace(/[−–]/g, '-');
 
 /** Everything written on a day, ready to be looked through. journal: as journals.list({ trades: true }) gives it. */
 export function readingOf(journal) {

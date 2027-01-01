@@ -22,7 +22,7 @@ Class names start with the section: `journal-…`, `calendar-…`, `expenses-…
 
 One open sheet to write on through the day, with images pasted among the lines (`page.js`). Under it the result: the P&L by hand, or trades that add up to it. Everything else is folded away under "More", and opens by itself where something is filled in. Nothing else is asked. An image taken off the page can be put back, by undo or under Removed images, and is deleted only when the day is left after this browser has known it unused for 30 days.
 
-The wall of all days can be searched (`search.js`): by words, dates, tags, sessions and instruments, in everything written on a day and its trades except image captions. What was asked is kept in `history.state.search`, not in the address or the store. While searching, the head speaks only of the days shown. Behind an open day the wall reads nothing until it is shown again.
+The wall of all days can be searched (`search.js`): by words, dates, tags, sessions and instruments, in everything written on a day and its trades except image captions. What was asked is kept in `history.state.search`, not in the address or the store. While searching, the head speaks only of the days shown. Behind an open day the wall reads nothing until it is shown again. It draws 60 cards first and the rest in slices. "Today" opens today's page and makes nothing until Create journal is pressed.
 
 ## Backtesting
 
@@ -34,7 +34,11 @@ Backtests are in stores of their own (`backtests`, `backtestTrades`, `backtestIm
 
 ## Trading performance (`js/sections/expenses/`)
 
-A part of the Expenses page: the equity curve (`curve.js`) and the R figures (`performance.js`), all from `performance()` in `results.js`, for one chosen period. It keeps only the starting balance, in `settings`. Deposits and withdrawals of a trading account are not recorded anywhere, so equity is the starting balance and the realized P&L alone; the payments on the page are never mixed in.
+A part of the Expenses page: the equity curve (`curve.js`) and the R figures (`performance.js`), all from `performance()` in `results.js`, for one chosen period. It keeps only the starting balance, in `settings`. Deposits and withdrawals of a trading account are not recorded anywhere, so equity is the starting balance and the realized P&L alone; the payments on the page are never mixed in. Expenses shows its totals and history first, then this part; the history can be searched by description, category and notes, together with the filters.
+
+## Calendar
+
+A week counts all its seven days, also those of the neighbouring month; the month counts only its own. Choosing a week sets the Selected period, which lists its journals when it is seven days or shorter.
 
 ## Data (`js/data/`)
 
@@ -76,9 +80,13 @@ Rules, in `js/data/results.js` as pure functions, the only place they are worked
 - Hypothetical, missed and violation notes never affect a figure.
 - `realizedR(trade)` -> `{ r }` or `{ why: 'unfinished' | 'riskless' | 'contradictory' }`. No P&L is unfinished. A break-even is always 0R. Otherwise the R written down, or else the one its prices give, as long as its sign agrees with the P&L.
 - `doubtR(trade)` -> null or `{ why: 'different' | 'contradictory', written, worked, r }`: what to point out at the trade about its R.
+- `breakdown(days, by, { from, to })` groups trades with a P&L by tag, session, instrument or weekday, regardless of capitals. A trade with several tags counts under each.
+- P&L is meant after commissions.
+- `trades.reorder(ids)` puts trades in order, as `images.reorder(ids)` does.
+- `performance()` also gives `fall` `{ cents, from, to }` and `made` `{ priced, pnlCents, averageCents, byHand: { days, cents } }`; `made.pnlCents` and `byHand.cents` add up to the net P&L.
 - `performance(days, { from, to, startCents })` -> the curve and figures of a period; `to` is today. Points also carry `equityCents`; `missing`, `missingBefore` and `laterDays` say what is left out. A day counts once, with its `dayResult`, so days with a single typed P&L are in the curve; R comes from trades alone. `rewardToRisk` is the average R of the wins over that of the losses.
 
-`js/data/money.js`: `parseMoney(text)` -> integer cents, null when empty, throws `DataError` otherwise, never through floating point; `formatMoney(cents, { sign })`; `editMoney(cents)` for an input. `js/data/dates.js`: `today()`, `isDate(text)`, `addMonths('YYYY-MM', n)`, `monthGrid('YYYY-MM')` -> weeks of 7 `{ date, inMonth }` from Sunday, `formatDate(date, style)`. Dates are local calendar days as text and never pass through UTC.
+`js/data/money.js`: `parseMoney(text)` -> integer cents, null when empty, throws `DataError` otherwise, never through floating point; `formatMoney(cents, { sign })`; `editMoney(cents)` for an input. `js/data/dates.js`: `today()`, `isDate(text)`, `addMonths('YYYY-MM', n)`, `monthGrid('YYYY-MM')` -> weeks of 7 `{ date, inMonth }` from Sunday, `formatDate(date, style)` ('short' is "Dec 10"), `onNewDay(tell)` -> what stops it. Dates are local calendar days as text and never pass through UTC.
 
 Two versions of one record, from two tabs or two devices, are put together in `js/data/merge.js` alone.
 

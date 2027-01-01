@@ -72,6 +72,45 @@ const tests = {
     assert.deepEqual(got.totals, { spentCents: 500, earnedCents: 200, netCents: -300 });
   },
 
+  async 'trades are grouped by what they say, and nothing is made up for a typed day'() {
+    const page = await open();
+    const got = await page.evaluate(() => {
+      const day = (date, pnlCents, trades = []) => ({ date, trades, result: results.dayResult({ pnlCents }, trades) });
+      const days = [ // newest first, as the store gives them
+        day('2026-12-06', null, [{ pnlCents: 900, instrument: 'ES' }]), // a Sunday, outside the period
+        day('2026-12-03', 50000, [{ pnlCents: 10000, instrument: 'nq', tags: ['OTE'] }, { pnlCents: null, instrument: 'CL' }]),
+        day('2026-12-02', -7000),
+        day('2026-12-01', 99999, [
+          { pnlCents: 20000, r: '2', instrument: 'NQ ', session: 'London', tags: ['OTE', 'SMT'] },
+          { pnlCents: -5000, r: '-1', instrument: 'NQ', session: 'london', tags: [] },
+          { pnlCents: 0, instrument: '', session: '', tags: ['SMT'] },
+        ]),
+      ];
+      const period = { from: '2026-12-01', to: '2026-12-05' };
+      const by = (key) => results.breakdown(days, key, period)
+        .map((one) => [one.name, one.tradeCount, one.winRate, one.pnlCents, one.averageR, one.measured]);
+      const all = results.performance(days, period);
+      return { tag: by('tag'), session: by('session'), instrument: by('instrument'), weekday: by('weekday'),
+        none: results.breakdown([], 'tag'), made: all.made, net: all.netCents, nothing: results.performance([]).made };
+    });
+    assert.deepEqual(got.tag, [['OTE', 2, 1, 30000, 2, 1], ['SMT', 2, 1, 20000, 1, 2], [null, 1, 0, -5000, -1, 1]]);
+    assert.deepEqual(got.session, [['London', 2, 0.5, 15000, 0.5, 2], [null, 2, 1, 10000, 0, 1]]);
+    assert.deepEqual(got.instrument, [['NQ', 3, 2 / 3, 25000, 0.5, 2], [null, 1, null, 0, 0, 1]]);
+    assert.deepEqual(got.weekday, [['Tuesday', 3, 0.5, 15000, 1 / 3, 3], ['Thursday', 1, 1, 10000, null, 0]]);
+    assert.deepEqual(got.none, []);
+    assert.deepEqual(got.made, { priced: 4, pnlCents: 25000, averageCents: 6250, byHand: { days: 2, cents: 33000 } });
+    assert.equal(got.made.pnlCents + got.made.byHand.cents, got.net);
+    assert.deepEqual(got.nothing, { priced: 0, pnlCents: null, averageCents: null, byHand: { days: 0, cents: 0 } });
+  },
+
+  async 'the largest fall is from a high to a later day'() {
+    const page = await open();
+    const got = await page.evaluate(() => [[], [5, 5], [-3, -2, 9], [10, -4, 1, -5, 20, -7], [null, 4, null, -4]].map((list) => (
+      results.performance(list.map((pnlCents, i) => ({ date: `2026-12-0${i + 1}`, trades: [], result: results.dayResult({ pnlCents }) }))).fall)));
+    assert.deepEqual(got, [null, { cents: 0, from: null, to: null }, { cents: 5, from: null, to: '2026-12-02' },
+      { cents: 8, from: '2026-12-01', to: '2026-12-04' }, { cents: 4, from: '2026-12-02', to: '2026-12-04' }]);
+  },
+
   async 'records are made, changed, merged and found again after a reload'() {
     const page = await open();
     const id = await page.evaluate(async () => {
@@ -409,8 +448,8 @@ const tests = {
       const parse = (text) => { try { return money.parseMoney(text); } catch (error) { return error.code; } };
       const { formatMoney: f, editMoney: e } = money;
       return {
-        good: ['1,234.5', '$350', '+350', '-200', '−200', '(200)', '.5', '-$1,000.05', '$-3', '($2.10)', '', '  ', null, '-0', '1.15', '10000000000000', '99999999999.99'].map(parse),
-        bad: ['1.234', '12abc', '1,23,4', '1,23', ',5', '.', '$', '-', '--5', '(-5)', '1 000', '1e3', '100000000001', 'NaN'].map(parse),
+        good: ['1,234.5', '$350', '+350', '-200', '−200', '(200)', '.5', '-$1,000.05', '$-3', '($2.10)', '', '  ', null, '-0', '1.15', '10000000000000', '99999999999.99', '—200', '–$1.50', '$—3'].map(parse),
+        bad: ['1.234', '12abc', '1,23,4', '1,23', ',5', '.', '$', '-', '--5', '(-5)', '1 000', '1e3', '100000000001', 'NaN', '—'].map(parse),
         shown: [f(35000), f(35000, { sign: true }), f(-20000),
           f(-20000, { sign: true }), f(0, { sign: true }), f(5), f(123456789012), f(null)],
         typed: [e(35000), e(-20050), e(5), e(0), e(null)],
@@ -424,12 +463,35 @@ const tests = {
       };
     });
     assert.deepEqual(got.good, [123450, 35000, 35000, -20000, -20000, -20000, 50, -100005, -300, -210,
-      null, null, null, 0, 115, 'invalid', 9999999999999]);
-    assert.deepEqual(got.bad, Array(14).fill('invalid'));
+      null, null, null, 0, 115, 'invalid', 9999999999999, -20000, -150, -300]);
+    assert.deepEqual(got.bad, Array(15).fill('invalid'));
     assert.deepEqual(got.shown, ['$350.00', '+$350.00', '−$200.00', '−$200.00', '$0.00', '$0.05', '$1,234,567,890.12', '']);
     assert.deepEqual(got.typed, ['350', '-200.50', '0.05', '0', '']);
     assert.deepEqual([got.round, got.minusZero], [true, true]);
     assert.deepEqual(got.r, [2.5, -0.5, 1, null, null, null]);
+  },
+
+  async 'an R is read as it is shown, and trades are put in order'() {
+    const page = await open();
+    const got = await page.evaluate(async () => {
+      const { id } = await journals.create({ date: '2026-12-10' });
+      const made = [];
+      for (const instrument of ['A', 'B', 'C']) made.push((await trades.create(id, { instrument })).id);
+      const put = async (key, text) => {
+        try { return (await trades.update(made[0], { [key]: text }))[key]; } catch (error) { return error.code; }
+      };
+      const r = [];
+      for (const text of ['+2', '2R', '+2.00R', '−1.5 R', '–1', '—1r', '1,105', 'R', '+', '+-2', '2RR', '2 R 3']) r.push(await put('r', text));
+      const entry = [];
+      for (const text of ['1,105', '2R', '—5', '1,10']) entry.push(await put('entry', text));
+      await trades.reorder([made[2], made[0], made[1]]);
+      const names = (await trades.list(id)).map(({ instrument }) => instrument).join('');
+      const twice = await trades.reorder([made[0], made[0]]).catch((error) => error.message);
+      return { r, entry, names, twice };
+    });
+    assert.deepEqual(got.r, ['2', '2', '2.00', '-1.5', '-1', '-1', '1105', ...Array(5).fill('invalid')]);
+    assert.deepEqual(got.entry, ['1105', 'invalid', 'invalid', 'invalid']);
+    assert.deepEqual([got.names, got.twice], ['CAB', 'Each trade can be placed only once.']);
   },
 
   async 'days are the same everywhere, and today is the visitor\'s own'() {
@@ -457,7 +519,7 @@ const tests = {
         return {
           today: now(), wrong, late: [now(new Date(2026, 2, 8, 23, 59)), now(new Date(2026, 2, 9, 0, 1))],
           grids: ['2026-02', '2026-08', '2028-02', '2026-12'].map(shape),
-          text: ['long', 'medium', 'weekday'].map((style) => formatDate('2026-12-10', style)),
+          text: ['long', 'medium', 'short', 'weekday'].map((style) => formatDate('2026-12-10', style)),
           month: formatDate('2026-12', 'month'), none: formatDate('2026-02-30'),
           moves: [addMonths('2026-12', 1), addMonths('2026-01', -1), addMonths('2026-05', -29), addMonths('2026-05', 0)],
           real: ['2028-02-29', '2026-02-29', '2100-02-29', '2000-02-29', '2026-04-31', '2026-1-1', '2026-00-10', null].map(isDate),
@@ -468,7 +530,7 @@ const tests = {
         today, wrong: 0, late: ['2026-03-08', '2026-03-09'],
         grids: [[4, '2026-02-01', '2026-02-28', 28, true], [6, '2026-07-26', '2026-09-05', 31, true],
           [5, '2028-01-30', '2028-03-04', 29, true], [5, '2026-11-29', '2027-01-02', 31, true]],
-        text: ['Thursday, December 10, 2026', 'Dec 10, 2026', 'Thu'], month: 'December 2026', none: '',
+        text: ['Thursday, December 10, 2026', 'Dec 10, 2026', 'Dec 10', 'Thu'], month: 'December 2026', none: '',
         moves: ['2027-01', '2025-12', '2023-12', '2026-05'],
         real: [true, false, false, true, false, false, false, false],
       }, timezoneId);

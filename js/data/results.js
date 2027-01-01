@@ -1,5 +1,8 @@
 // The only place results are worked out. Pure functions of the records; null is never zero.
 
+import { WEEKDAYS, formatDate } from './dates.js';
+import { tagKey } from './schema.js';
+
 const statusOf = (cents) => {
   if (cents == null) return 'unrecorded';
   if (cents === 0) return 'neutral';
@@ -115,6 +118,84 @@ export function doubtR(trade) {
   return { why: 'different', written, worked, r: written };
 }
 
+/** The largest fall of the added-up result from a high to a later day: { cents, from, to }, or null without any
+ *  result. from is the day of the high, or null where that is the beginning. cents is 0 if it never fell. */
+function largestFall(points) {
+  if (!points.length) return null;
+  let worst = { cents: 0, from: null, to: null };
+  let high = { date: null, totalCents: 0 };
+  for (const point of points) {
+    const cents = high.totalCents - point.totalCents;
+    if (cents > worst.cents) worst = { cents, from: high.date, to: point.date };
+    if (point.totalCents >= high.totalCents) high = point;
+  }
+  return worst;
+}
+
+/** What the trades made, each by its own P&L. What a figure typed for a day says beyond them belongs to none of
+ *  them: byHand counts such days and that rest, so that pnlCents and byHand.cents together are the net P&L. */
+function ofTrades(days) {
+  const all = { priced: 0, pnlCents: null, averageCents: null, byHand: { days: 0, cents: 0 } };
+  for (const { result, trades } of days) {
+    const known = trades.filter(({ pnlCents }) => pnlCents != null);
+    const sum = known.reduce((cents, trade) => cents + trade.pnlCents, 0);
+    if (known.length) all.pnlCents = (all.pnlCents ?? 0) + sum;
+    all.priced += known.length;
+    if (result.source !== 'manual') continue;
+    all.byHand.days += 1;
+    all.byHand.cents += result.pnlCents - sum;
+  }
+  if (all.priced) all.averageCents = Math.round(all.pnlCents / all.priced) || 0;
+  return all;
+}
+
+const GROUPS = {
+  tag: ({ tags }) => tags ?? [],
+  session: ({ session }) => [session],
+  instrument: ({ instrument }) => [instrument],
+  weekday: (trade, date) => [formatDate(date, 'long').split(',')[0]],
+};
+
+/**
+ * The trades with a P&L from `from` to `to`, both included, by 'tag', 'session', 'instrument' or 'weekday':
+ * [{ name, tradeCount, wins, losses, breakeven, winRate, pnlCents, averageR, measured }], the best first and weekdays
+ * in their order. One name however it is capitalized, spelled as it mostly is. The last has name null: trades
+ * that say nothing of it. A trade is in the group of each of its tags. measured: how many have an R.
+ */
+export function breakdown(days, by, { from = null, to = null } = {}) {
+  const groups = new Map();
+  for (const { date, trades } of days) {
+    if ((from && date < from) || (to && date > to)) continue;
+    for (const trade of trades) {
+      if (trade.pnlCents == null) continue;
+      const names = new Map(GROUPS[by](trade, date).filter((name) => name?.trim()).map((name) => [tagKey(name), name.trim()]));
+      if (!names.size) names.set('', null);
+      for (const [key, name] of names) {
+        if (!groups.has(key)) groups.set(key, { spellings: new Map(), ratios: [], pnlCents: 0, win: 0, loss: 0, neutral: 0 });
+        const group = groups.get(key);
+        group.spellings.set(name, (group.spellings.get(name) ?? 0) + 1);
+        group.pnlCents += trade.pnlCents;
+        group[statusOf(trade.pnlCents)] += 1;
+        const { r } = realizedR(trade);
+        if (r !== undefined) group.ratios.push(r);
+      }
+    }
+  }
+  return [...groups.values()].map(({ spellings, ratios, pnlCents, win, loss, neutral }) => ({
+    name: [...spellings].reduce((most, one) => (one[1] > most[1] ? one : most))[0],
+    tradeCount: win + loss + neutral,
+    wins: win,
+    losses: loss,
+    breakeven: neutral,
+    winRate: win + loss ? win / (win + loss) : null,
+    pnlCents,
+    averageR: mean(ratios),
+    measured: ratios.length,
+  })).sort((a, b) => (a.name === null) - (b.name === null)
+    || (by === 'weekday' ? WEEKDAYS.indexOf(a.name) - WEEKDAYS.indexOf(b.name)
+      : b.pnlCents - a.pnlCents || b.tradeCount - a.tradeCount || (a.name < b.name ? -1 : 1)));
+}
+
 const mean = (list) => (list.length ? list.reduce((sum, r) => sum + r, 0) / list.length : null);
 
 /**
@@ -122,7 +203,7 @@ const mean = (list) => (list.length ? list.reduce((sum, r) => sum + r, 0) / list
  * of days with one figure. days: journals.list({ trades: true }). startCents: the balance before the first of them
  * all, or null. points hold one entry for each day with a result: totalCents counts from the beginning of the
  * period, equityCents is the balance that evening, or null. missing and missingBefore are summarise()'s counts of
- * what has no P&L, in the period and before it; laterDays are those with results or trades after `to`.
+ * what has no P&L, in the period and before it; fall is largestFall() and made is ofTrades(); laterDays are those with results or trades after `to`.
  */
 export function performance(days, { from = null, to = null, startCents = null } = {}) {
   const points = [];
@@ -152,6 +233,8 @@ export function performance(days, { from = null, to = null, startCents = null } 
     openingCents,
     equityCents: openingCents == null ? null : openingCents + sum,
     growth: openingCents > 0 && netCents != null ? netCents / openingCents : null, // 0.1 is 10%
+    fall: largestFall(points),
+    made: ofTrades(inPeriod),
     averageR: mean(ratios),
     averageWin,
     averageLoss,

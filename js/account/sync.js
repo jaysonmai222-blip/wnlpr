@@ -2,8 +2,9 @@
 // and write; this sends what has changed there and brings in what other devices have sent. Without a
 // connection everything still works, and goes out later.
 //
-// A round: bring in, send, fetch images. The account refuses whatever this browser has not seen the
-// latest of, so the next round brings that in, puts the two together, and sends the result.
+// A round: bring in, send, fetch images, those first that are looked at. The account refuses whatever
+// this browser has not seen the latest of, so the next round brings that in, puts the two together, and
+// sends the result.
 // What the account last had of a record is kept beside it from its first change here until that change
 // is accepted (BASES), and shows which of the two sides changed what. Beside it is what was sent of it
 // last, which the account may have taken without our hearing of it.
@@ -16,10 +17,12 @@ import { BASES, OUTBOX, ask, bare, read, subscribe, writeQuietly as quietly } fr
 import { BOOKS, EVERYTHING, bookOf, roleOf } from '../data/schema.js';
 import { account } from '../data/whose.js';
 import { absorb } from './absorb.js';
-import { mergeChanges, mergeJournals, mergeTrades, ownImages } from '../data/merge.js';
+import { mergeChanges, mergeJournals, mergeTrades, now, ownImages } from '../data/merge.js';
+import { wishes } from '../data/pictures.js';
 import * as server from './server.js';
 
 const PAUSE = 1200; // ms after a change
+const SPACING = 10000; // ms between two sendings while somebody goes on writing
 const EVERY = 45000; // ms between looks at what other devices have done, while the page is in view
 const ROUNDS = 5;
 const SETTLE = 1500; // ms for a deletion to arrive with all that goes with it
@@ -68,9 +71,10 @@ const random = () => crypto.getRandomValues(new Uint32Array(2)).join();
 
 /**
  * state: 'idle' | 'working' | 'saved' | 'offline' | 'trouble' | 'signed-out' | 'gone', when the account was
- * deleted; left: still to send or fetch; code: of the error behind message, if the account gave one.
+ * deleted; left: changes still to send; coming: images still to fetch, which may go on while all is 'saved';
+ * code: of the error behind message, if the account gave one.
  */
-let status = { state: 'idle', left: 0, message: '', code: '' };
+let status = { state: 'idle', left: 0, coming: 0, message: '', code: '' };
 const watchers = new Set();
 
 export const getStatus = () => status;
@@ -83,9 +87,10 @@ function tell(next) {
   for (const watcher of [...watchers]) watcher(status);
 }
 
+export const countLeft = () => read([OUTBOX], (store) => ask(store(OUTBOX).count()));
 /** An image whose file the account does not have is not on its way, so it does not count. */
-export const countLeft = () => read([OUTBOX, 'waiting'], async (store) => (
-  await ask(store(OUTBOX).count()) + (await ask(store('waiting').getAll())).filter(({ missing }) => !missing).length));
+export const countComing = () => read(['waiting'], async (store) => (
+  (await ask(store('waiting').getAll())).filter(({ missing }) => !missing).length));
 
 // ---------- Bringing in ----------
 
@@ -211,6 +216,18 @@ function apply(all, device, { cursor, bringing }) {
       }
     }
 
+    // Of images that were deleted and never came here: nobody has them any more.
+    async function dropPlaces(name, day) {
+      const gone = new Set();
+      for (const { image } of day.page.filter((part) => part.image)) {
+        const row = latest.get(`${bookOf(name).images} ${image}`);
+        if (row && !row.data && !(await ask(store(bookOf(name).images).get(image)))?.bytes) gone.add(image);
+      }
+      if (!gone.size) return;
+      await ask(store(name).put({ ...day, page: day.page.filter(({ image }) => !gone.has(image)), updatedAt: Math.max(now(), day.updatedAt + 1) }));
+      say(name);
+    }
+
     // Unless whoever deleted it did not know of something in it: what has not been sent yet, or was
     // sent and not deleted along with it. Then it is kept whole, and sent again.
     async function keep(name, index, id, here) {
@@ -226,6 +243,7 @@ function apply(all, device, { cursor, bringing }) {
         return !row || row.data?.[index] === id;
       });
       if (!overlooked && !unsent.some(Boolean)) return false;
+      if (here.page) await dropPlaces(name, here);
       for (const each of [[name, id, here], ...children]) await note(...each);
       return true;
     }
@@ -442,6 +460,12 @@ const readChange = (name, id) => read([name, OUTBOX, 'synced'], async (store) =>
   };
 });
 
+// The revs of this browser's own changes, as the account has answered, which need not be asked for:
+// { device, revs }. A database that was emptied has another device, and is given everything again.
+let told = { device: null, revs: [] };
+const MOST_TOLD = 200; // they are named in an address
+let sentAt = 0;
+
 let noImages = null; // { who, until, error }: no image was let in, so none is sent in vain for a while
 
 /** Resolves to true if something was refused because another device had been there first. */
@@ -497,6 +521,9 @@ async function send(device, problems) {
         await ask(data ? store(BASES).put({ key: [name, id], data }) : store(BASES).delete([name, id]));
       }
     });
+    if (told.device !== device) told = { device, revs: [] };
+    told.revs.push(...revs.values());
+    sentAt = Date.now();
     const undone = new Set(); // deletions whose file is still there: they stay, and are sent again
     for (const { store, id, data } of done) {
       if (roleOf(store) !== 'images' || data) continue;
@@ -574,20 +601,32 @@ async function send(device, problems) {
 
 // ---------- Images ----------
 
+let hasStumbled = false; // over an image, in the last round
+
+// Those on a page that is open come first. It stops between two images when there is something else to
+// do, and goes on with the rest in the next round.
 async function fetchImages(problems) {
-  const all = (await read(['waiting'], (store) => ask(store('waiting').getAll())))
-    .filter(({ missing }) => !(Math.abs(Date.now() - missing) < DAY));
+  const all = new Map((await read(['waiting'], (store) => ask(store('waiting').getAll())))
+    .filter(({ missing }) => !(Math.abs(Date.now() - missing) < DAY))
+    .map(({ id, store: name = 'images' }) => [id, name])); // none was noted before there were backtests
+  const wrong = [];
+  let coming = all.size;
+  // All else is done, and nobody has to wait for the images to hear it. What is wrong with one is known only later.
+  if (coming && !problems.length && !hasStumbled) tell({ state: 'saved', left: await countLeft(), coming });
   const worker = async () => {
-    for (let next = all.shift(); next; next = all.shift()) {
-      const { id, store: name = 'images' } = next; // none was noted before there were backtests
+    while (all.size && !again) {
+      const id = wishes().find((each) => all.has(each)) ?? all.keys().next().value;
+      const name = all.get(id);
+      all.delete(id);
       let bytes;
       try {
         bytes = await fetchImage(id);
       } catch (error) {
         if (!isPassing(error)) throw error;
-        if (error.code !== 'gone') problems.push(error);
+        if (error.code !== 'gone') wrong.push(error);
         // No device has sent it, or it was lost. Asked for again when it changes, or after a day.
         else await writeQuietly(['waiting'], async (store) => {
+          coming -= 1;
           if (await ask(store('waiting').getKey(id))) await ask(store('waiting').put({ id, store: name, missing: Date.now() }));
         });
         continue;
@@ -599,10 +638,13 @@ async function fetchImages(problems) {
         await ask(store(name).put({ ...image, bytes }));
         changed({ store: name, id, journalId: image.journalId });
       });
-      tell({ state: 'working', left: await countLeft() });
+      coming -= 1;
+      tell({ state: status.state, coming });
     }
   };
   await Promise.all([worker(), worker(), worker()]);
+  hasStumbled = wrong.length > 0;
+  if (!again) problems.push(...wrong); // or they are tried again at once
 }
 
 /** When restoreFiles() is to look again, in ms from now. */
@@ -659,14 +701,20 @@ async function round() {
   for (let i = 0; ; i += 1) {
     const isRest = i === 0 && first !== null;
     const cursor = isRest ? first : (await whoAndWhere()).cursor;
-    const rows = await pull(cursor);
+    // What this browser has just sent is known here. Revs rise in the order the account takes things in, so
+    // whatever was written before one of them comes with this answer, and the next can begin after it.
+    const known = told.device === device && told.revs.length <= MOST_TOLD ? told.revs.filter((rev) => rev > cursor) : [];
+    const besides = known.length ? `&rev=not.in.(${known})` : '';
+    const rows = await pull(cursor, besides);
     if (rows.some((row) => !row.data && row.device !== device && ['journals', 'trades'].includes(roleOf(row.store)))) {
       await new Promise((resolve) => { setTimeout(resolve, SETTLE); });
-      rows.push(...await pull(rows.at(-1).rev));
+      rows.push(...await pull(rows.at(-1).rev, besides));
     }
+    const next = Math.max(cursor, rows.at(-1)?.rev ?? 0, ...known);
     if (rows.length || await read(['meta', 'synced'], isArriving)) {
-      await apply([...rows, ...await wanted(rows, device, isRest)], device, { cursor: rows.at(-1)?.rev ?? cursor });
-    }
+      await apply([...rows, ...await wanted(rows, device, isRest)], device, { cursor: next });
+    } else if (next > cursor) await writeQuietly(['meta'], (store) => ask(store('meta').put({ key: 'cursor', value: next })));
+    told = { device, revs: [] };
     problems.length = 0;
     if (!(await send(device, problems))) break;
     if (i === ROUNDS) throw new Error('The account keeps changing.');
@@ -715,13 +763,13 @@ export function sync() {
         await alone(round); // one tab at a time
         if (await isGone(who)) throw new server.ServerError('no-account', server.GONE);
         hinder(null);
-        tell({ state: 'saved', left: await countLeft() });
+        if (!again) tell({ state: 'saved', left: await countLeft(), coming: await countComing() });
       } catch (error) {
         const isLost = error.code === 'no-account' || (account?.id === who && await isGone(who, error.code));
         const state = isLost ? 'gone' : ['offline', 'signed-out'].includes(error.code) ? error.code : 'trouble';
         if (account?.id === who) hinder(isLost ? 'trouble' : state);
         if (!['offline', 'gone'].includes(state)) console.warn('AEVUM: the account could not be brought up to date.', error, error.cause ?? '');
-        tell({ state, left: await countLeft().catch(() => status.left),
+        tell({ state, left: await countLeft().catch(() => status.left), coming: await countComing().catch(() => status.coming),
           message: isLost ? server.GONE : error.code ? error.message : 'Something could not be saved to your account.',
           code: isLost ? 'no-account' : error.code ?? '' });
         again &&= Boolean(account) && account.id !== who; // whoever came after still has theirs to do
@@ -748,7 +796,10 @@ export function startSync() {
     const left = await countLeft().catch(() => 0);
     if (!left) return;
     tell({ ...status, left });
-    timer ||= setTimeout(sync, PAUSE);
+    // While a page is written on it goes out whole each time, so not at every pause. A tab out of sight leaves
+    // it to the one that is written in.
+    const due = document.visibilityState === 'visible' ? sentAt + SPACING - Date.now() : SPACING;
+    timer ||= setTimeout(sync, Math.max(PAUSE, Math.min(SPACING, due)));
   });
   addEventListener('online', sync);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' || timer) sync(); });

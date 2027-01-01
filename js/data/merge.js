@@ -6,6 +6,23 @@ import { pageOf } from './earlier.js';
 import { formatMoney } from './money.js';
 import { inOrder } from './schema.js';
 
+// ---------- The time ----------
+
+// Which of two versions is the later one goes by when they were written, on two devices. One whose clock
+// is wrong goes by the account's instead, as soon as it has heard it.
+const SLIGHT = 5000; // ms, which an answer may take to come
+let ahead = 0; // ms that the account's clock is ahead of this one
+
+/** What the account's clock says right now, to about a second; anything else is passed over. */
+export function setClock(time) {
+  const by = time - Date.now();
+  if (Number.isFinite(by)) ahead = Math.abs(by) > SLIGHT ? by : 0;
+}
+/** The time to write into a record. */
+export const now = () => Date.now() + ahead;
+
+// ---------- Two versions ----------
+
 const LISTS = ['sessions', 'instruments', 'tags'];
 const TEXTS = ['notes', 'hypothetical', 'missed', 'violations'];
 const GROUPS = ['premarket', 'actual'];
@@ -48,7 +65,7 @@ export function mergeJournals(kept, other, { keptImages = [], otherImages = [] }
   }
   if (next.page && !next.page.length) next.page = kept.page;
   const same = JSON.stringify({ ...next }) === JSON.stringify({ ...kept });
-  return same ? kept : { ...next, updatedAt: Math.max(Date.now(), kept.updatedAt + 1, other.updatedAt + 1) };
+  return same ? kept : { ...next, updatedAt: Math.max(now(), kept.updatedAt + 1, other.updatedAt + 1) };
 }
 
 const LONG = ['setup', 'trigger', 'confluences', 'management', 'quality', 'mistakes', 'notes', 'hypothetical'];
@@ -60,7 +77,7 @@ export function mergeTrades(kept, other) {
   for (const key of LONG) next[key] = joinText(kept[key], other[key]);
   next.tags = [...new Set([...kept.tags, ...other.tags])].slice(0, 100);
   const same = JSON.stringify(next) === JSON.stringify(kept);
-  return same ? kept : { ...next, updatedAt: Math.max(Date.now(), kept.updatedAt + 1, other.updatedAt + 1) };
+  return same ? kept : { ...next, updatedAt: Math.max(now(), kept.updatedAt + 1, other.updatedAt + 1) };
 }
 
 // ---------- Knowing what both began from ----------
@@ -254,7 +271,7 @@ export function mergeChanges(base, mine, theirs, { pictures = [], gone = new Set
   }
 
   for (const version of [theirs, mine]) if (same({ ...next, updatedAt: 0 }, { ...version, updatedAt: 0 })) return version;
-  return { ...next, updatedAt: Math.max(Date.now(), mine.updatedAt + 1, theirs.updatedAt + 1) };
+  return { ...next, updatedAt: Math.max(now(), mine.updatedAt + 1, theirs.updatedAt + 1) };
 }
 
 /** As pageOf expects them. */

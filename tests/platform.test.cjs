@@ -4,7 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { ROOT, HEADERS, ACCOUNTS, at, newContext, newPage, shot, eventually, run } = require('./helpers/web.cjs');
+const { ROOT, HEADERS, ACCOUNTS, at, newContext, newPage, expect, shot, eventually, run } = require('./helpers/web.cjs');
 
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
@@ -83,7 +83,7 @@ async function walk(size) {
   // The books know nothing of it.
   await page.locator('.shell-link[data-section="expenses"]').click();
   await page.getByRole('heading', { level: 1, name: /expenses/i }).waitFor();
-  await page.locator('.performance-figures').getByText(/[-−]\$200\.00/).waitFor(); // shown apart from them
+  await page.locator('.performance-figures').getByText(/[-−]\$200\.00/).first().waitFor(); // shown apart from them
   for (const part of ['.expenses-totals', '.expenses-history']) {
     assert.ok(!/200\.00/.test(await page.locator(part).innerText()), 'journal results leaked into the expenses');
   }
@@ -148,6 +148,60 @@ const tests = {
       await page.evaluate(() => scrollTo(0, 0));
       await shot(page, `privacy-${width}`);
     }
+  },
+
+  async 'an address that leads nowhere gets a page that leads back, at any depth'() {
+    expect(/404/);
+    for (const size of [[320, 568], [1440, 900]]) {
+      const page = await newPage({ size });
+      // As Vercel does it: the same page, with 404 and the headers of the site.
+      await page.route(/\/some\/where\/$/, async (route) => {
+        const response = await route.fetch({ url: at('404.html') });
+        await route.fulfill({ response, status: 404 });
+      });
+      await page.goto(at('some/where/'));
+      await page.addStyleTag({ content: 'html { font-size: 200%; }' });
+      await page.getByRole('heading', { level: 1, name: 'Nothing is written here' }).waitFor();
+      const [over, colour] = await page.evaluate(() => {
+        const main = document.querySelector('main');
+        return [main.scrollWidth - main.clientWidth, getComputedStyle(main).backgroundColor];
+      });
+      assert.deepEqual([over, colour], [0, 'rgb(242, 236, 224)']); // styles.css was found from down there
+      await shot(page, `nowhere-${size[0]}`);
+      await page.getByRole('link', { name: 'Back to AEVUM' }).click();
+      await page.waitForSelector('.scene.is-painted');
+      assert.equal(page.url(), at());
+      assert.deepEqual(page.errors.filter((text) => !text.includes('/some/where/')), []);
+    }
+  },
+
+  async 'the preview of a link, the icons and the manifest are there and as large as they say'() {
+    const page = await newPage();
+    await page.goto(at());
+    const head = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('meta[property], meta[name]')]
+      .map((meta) => [meta.getAttribute('property') ?? meta.name, meta.content])));
+    const size = (src) => page.evaluate(async (from) => {
+      const image = new Image();
+      image.src = from;
+      await image.decode();
+      return `${image.naturalWidth}x${image.naturalHeight}`;
+    }, src);
+
+    const picture = new URL(head['og:image']); // others fetch it, so its address has to be whole
+    assert.equal(picture.origin, new URL(head['og:url']).origin);
+    assert.equal(await size(picture.pathname), `${head['og:image:width']}x${head['og:image:height']}`);
+    assert.ok(fs.statSync(path.join(ROOT, picture.pathname)).size < 150000, 'the preview is too heavy');
+
+    // Asked of the browser, so that the policy has its say too.
+    const session = await page.context().newCDPSession(page);
+    const { url, errors, data } = await session.send('Page.getAppManifest');
+    assert.equal(url, at('manifest.webmanifest'));
+    assert.deepEqual(errors, []);
+    const manifest = JSON.parse(data);
+    assert.equal(manifest.theme_color, head['theme-color']);
+    for (const { src, sizes } of manifest.icons) assert.equal(await size(src), sizes);
+    assert.equal(await size(await page.locator('link[rel="apple-touch-icon"]').getAttribute('href')), '180x180');
+    assert.match(fs.readFileSync(path.join(ROOT, 'robots.txt'), 'utf8'), /^User-agent: \*\nAllow: \/\n$/);
   },
 };
 

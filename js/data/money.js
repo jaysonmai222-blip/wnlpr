@@ -6,9 +6,12 @@ export const MONEY_LIMIT = 1e13; // cents either way: far beyond any account, we
 
 const AMOUNT = /^(?:(\d+|\d{1,3}(?:,\d{3})+)(?:\.(\d{0,2}))?|\.(\d{1,2}))$/;
 
-// '1,234.5', '$350', '+350', '-$200', '−200' and '(200)' are all understood.
+// Phones and word processors make long dashes of a minus.
+export const plainDashes = (text) => text.replace(/[\u2010-\u2015\u2212]/g, '-');
+
+// '1,234.5', '$350', '+350', '-$200', '−200', '—200' and '(200)' are all understood.
 export function parseMoney(given) {
-  let text = String(given ?? '').trim();
+  let text = plainDashes(String(given ?? '').trim());
   if (!text) return null;
   const refuse = (message) => {
     throw new DataError('invalid', message, { field: 'amount' });
@@ -18,8 +21,8 @@ export function parseMoney(given) {
     negative = true;
     text = text.slice(1, -1).trim().replace(/^\$\s*/, '');
   } else {
-    const [lead] = /^(?:[+\-−]\s*\$?|\$\s*[+\-−]?)?\s*/.exec(text);
-    negative = /[-−]/.test(lead);
+    const [lead] = /^(?:[+-]\s*\$?|\$\s*[+-]?)?\s*/.exec(text);
+    negative = lead.includes('-');
     text = text.slice(lead.length);
   }
   const match = AMOUNT.exec(text);

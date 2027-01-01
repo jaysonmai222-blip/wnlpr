@@ -1,7 +1,9 @@
-// All days of a book as a wall of cards, newest first, with the way to start another. Cards are
-// built once and only touched again when what they show has changed.
+// All days of a book as a wall of cards, newest first, with the way to today and to start
+// another. Every day has its cell at once, so the wall has its full length from the start; the first cards
+// are drawn with it and the rest a little at a time. A card is only touched again when what it shows has changed.
 
 import { arrival, arrivalWords, onArrival } from '../../data/arrival.js';
+import { today } from '../../data/dates.js';
 import { formatMoney } from '../../data/money.js';
 import { summarise } from '../../data/results.js';
 import { ARROW, drawing } from '../../app/marks.js';
@@ -12,6 +14,8 @@ import { createSearch, readingOf } from './search.js';
 import { STATUS, count, dateParts, withoutPnl } from './wording.js';
 
 const PAUSE = 80; // ms; one save often brings several changes
+const FIRST = 60; // cards drawn at once: more than a large screen shows
+const SLICE = 10; // ms of drawing the others, before the browser has its turn again
 
 // Two dry strokes, each thicker where the brush lands.
 const PLUS = 'M.4 19.4C9 18.5 25 18.9 39.6 19.5 39.9 20 39.7 20.5 39.3 20.8 25 21.4 10 21.7.6 21.3.1 20.7 0 20 .4 19.4Z'
@@ -51,16 +55,21 @@ function createSight(images) {
   return {
     words,
     nodes: [picture, words],
-    /** again: an image may have arrived since. */
-    show({ page }, again) {
+    show({ page }) {
       const next = page?.find(({ image }) => image)?.image ?? null;
       text = (page ?? []).map((part) => part.text ?? '').join('\n').trim().replace(/\s*\n\s*/g, '\n');
       put();
-      if (next === shown && !(again && picture.hidden)) return;
+      if (next === shown) return;
       seen.disconnect();
       shown = next;
       picture.hidden = true;
       if (next) seen.observe(words);
+    },
+    /** The image may have arrived since. */
+    look() {
+      if (!shown || !picture.hidden) return;
+      seen.disconnect();
+      seen.observe(words);
     },
     find(line) {
       found = line;
@@ -91,9 +100,8 @@ function createCard({ id }, open, { keyOf, oneADay, images }) {
     el('span', { class: 'journal-card-result' }, status, pnl, trades, note));
 
   return {
-    node: el('li', { class: 'journal-cell' }, card),
     card,
-    get key() { return keyOf(shown); },
+    look: () => sight?.look(),
     destroy: () => sight?.destroy(),
     /**
      * number: a backtest's, which goes by it instead of by a day. isWhole: whether its trades are sure to
@@ -102,7 +110,7 @@ function createCard({ id }, open, { keyOf, oneADay, images }) {
     show(journal, number, isWhole) {
       shown = journal;
       const { date, result } = journal;
-      sight?.show(journal, true);
+      sight?.show(journal);
       const now = JSON.stringify([date, result, number, isWhole]);
       if (now === last) return;
       last = now;
@@ -142,14 +150,52 @@ function createCard({ id }, open, { keyOf, oneADay, images }) {
   };
 }
 
+/** The place of a day on the wall, which takes up what its card is to show and draws it when asked to. */
+function createCell(open, book) {
+  const node = el('li', { class: 'journal-cell' });
+  let card = null;
+  let given = null;
+  let line = null;
+  return {
+    node,
+    get key() { return book.keyOf(given[0]); },
+    get isDrawn() { return card !== null; },
+    /** As of a card. */
+    show(...now) {
+      given = now;
+      card?.show(...now);
+    },
+    find(next) {
+      line = next;
+      card?.find(next);
+    },
+    draw() {
+      if (card) return;
+      card = createCard(given[0], open, book);
+      card.show(...given);
+      card.find(line);
+      node.append(card.card);
+    },
+    focus() {
+      this.draw();
+      card.card.focus({ preventScroll: true });
+    },
+    look: () => card?.look(),
+    destroy: () => card?.destroy(),
+  };
+}
+
 /** open(key) goes to that day's own page, go(section) to another section. */
 export function createLibrary({ book, open, go }) {
   const { journals, subscribe, keyOf, oneADay, beside, words } = book;
-  const cards = new Map(); // id -> card
+  const cells = new Map(); // id -> cell
+  let waiting = []; // cells still to be drawn
+  let drawTimer = 0;
   let all = null; // the days as they were last read
   let standing = null; // what arrival() said then
   let readings = null; // journal -> what it says, when they were read whole: only for a search
   let isOld = false; // something has changed since
+  let isReading = false;
   let timer = 0;
   let turn = 0;
   let gone = false;
@@ -201,7 +247,9 @@ export function createLibrary({ book, open, go }) {
   const total = el('span', { role: 'status' });
   const realized = el('span', { class: 'journal-total-figure' });
   const totals = el('p', { class: 'journal-totals' }, total, realized);
-  const send = oneADay ? null : button('Export', exportAll, { class: 'ui-button is-line journal-send', hidden: true });
+  const send = oneADay ? null : button('Export', exportAll, { class: 'ui-button is-line', hidden: true });
+  // Opened, not made: a day that has no journal yet is offered there, and nothing is left behind by looking.
+  const now = oneADay ? button('Today', () => leave(today()), { class: 'ui-button is-line', 'data-browse': true }) : null;
   const add = el('button', { type: 'button', class: 'journal-card journal-add', onclick: () => (oneADay ? openCreate({ open }) : begin()) },
     drawing('journal-plus', 'path', { d: PLUS }, '0 0 40 40'),
     el('span', { class: 'journal-add-label' }, words.add));
@@ -221,7 +269,7 @@ export function createLibrary({ book, open, go }) {
     },
   }, beside.label, drawing('journal-arrow', 'path', { d: ARROW }, '0 0 48 14'));
   const node = el('div', { class: 'journal-library' },
-    el('header', { class: 'journal-head' }, el('h1', { class: 'journal-title' }, words.title), totals, send),
+    el('header', { class: 'journal-head' }, el('h1', { class: 'journal-title' }, words.title), totals, send, now),
     trouble, coming, search.node, nothing, grid, corner);
   node.hidden = true; // until the first reading, so that the empty page is never shown by mistake
 
@@ -230,6 +278,17 @@ export function createLibrary({ book, open, go }) {
     search.note();
     open(key);
   }
+
+  /** Draws what waits, for so many ms; then the browser has its turn, and it goes on. */
+  function draw(ms = SLICE) {
+    clearTimeout(drawTimer);
+    const end = performance.now() + ms;
+    let i = 0;
+    while (i < waiting.length && performance.now() < end) waiting[i++].draw();
+    waiting = waiting.slice(i);
+    drawTimer = waiting.length ? setTimeout(draw) : 0;
+  }
+  const drawAll = () => draw(Infinity);
 
   /** Puts up what was last read, or what of it is looked for. */
   function show() {
@@ -255,11 +314,11 @@ export function createLibrary({ book, open, go }) {
     if (grid.hidden) setText(nothing.firstChild, state ? 'Nothing found in what is here so far.' : 'Nothing found.');
 
     const present = new Set(list.map(({ id }) => id));
-    for (const [id, old] of cards) {
+    for (const [id, old] of cells) {
       if (present.has(id)) continue;
       old.destroy();
       old.node.remove();
-      cards.delete(id);
+      cells.delete(id);
     }
     if (send) send.hidden = !list.length || Boolean(state) || isSearched; // it takes all of them
     if (list.length || state) empty.remove();
@@ -267,21 +326,28 @@ export function createLibrary({ book, open, go }) {
     // Walks along the wall and moves only what is out of place.
     let place = grid.children[1] ?? null;
     const isKept = new Set(kept);
+    const [seen, unseen] = [[], []];
     for (const [i, journal] of list.entries()) {
-      let card = cards.get(journal.id);
-      if (!card) cards.set(journal.id, card = createCard(journal, leave, book));
-      card.show(journal, list.length - i, !state);
-      card.node.hidden = !isKept.has(journal);
-      if (!card.node.hidden) card.find(isSearched ? search.found(readings.get(journal)) : null);
-      if (card.node === place) place = place.nextElementSibling;
-      else grid.insertBefore(card.node, place);
+      let cell = cells.get(journal.id);
+      if (!cell) cells.set(journal.id, cell = createCell(leave, book));
+      cell.show(journal, list.length - i, !state);
+      cell.node.hidden = !isKept.has(journal);
+      if (!cell.node.hidden) cell.find(isSearched ? search.found(readings.get(journal)) : null);
+      if (cell.node === place) place = place.nextElementSibling;
+      else grid.insertBefore(cell.node, place);
+      (cell.node.hidden ? unseen : seen).push(cell);
     }
+    for (const cell of seen.slice(0, FIRST)) cell.draw();
+    waiting = [...seen, ...unseen].filter((cell) => !cell.isDrawn);
+    clearTimeout(drawTimer);
+    drawTimer = waiting.length ? setTimeout(draw) : 0;
   }
 
   async function refresh() {
     clearTimeout(timer);
     timer = 0;
     isOld = false;
+    isReading = true;
     const mine = ++turn;
     try {
       const state = await arrival(); // first, so that a list read after the last portion is never called a part of it
@@ -292,6 +358,7 @@ export function createLibrary({ book, open, go }) {
         await refresh();
         return;
       }
+      isReading = false;
       [all, standing] = [list, state];
       readings = whole ? new Map(list.map((journal) => [journal, readingOf(journal)])) : null;
       if (whole) search.offer(readings.values());
@@ -299,6 +366,7 @@ export function createLibrary({ book, open, go }) {
       trouble.replaceChildren();
     } catch (error) {
       if (mine !== turn || gone) return;
+      isReading = false;
       isOld = true;
       grid.hidden = totals.hidden = coming.hidden = search.node.hidden = true;
       nothing.replaceChildren();
@@ -315,11 +383,17 @@ export function createLibrary({ book, open, go }) {
     }, PAUSE);
   }
 
-  const stop = subscribe(({ store }) => {
-    if (store === 'images' && oneADay) return; // no card of the Journal shows one
-    plan();
+  const stop = subscribe(({ store, journalId }) => {
+    if (store !== 'images') plan();
+    else if (!oneADay) { // no card of the Journal shows one; on the others it changes the picture alone
+      for (const cell of journalId ? [cells.get(journalId)] : cells.values()) cell?.look();
+    }
   });
-  const stopArrival = onArrival(plan);
+  // It is also heard when the connection goes and comes, which changes nothing once all is here.
+  const stopArrival = onArrival(async () => {
+    const state = await arrival().catch(() => undefined);
+    if (!gone && (isReading || isOld || state !== standing)) plan();
+  });
 
   // Back from one wall to another, with no day between them.
   function onpopstate() {
@@ -329,6 +403,7 @@ export function createLibrary({ book, open, go }) {
     return isOld || !all || (search.isWanted && !readings) ? refresh() : show();
   }
   addEventListener('popstate', onpopstate);
+  addEventListener('beforeprint', drawAll);
   search.recall();
 
   return {
@@ -341,18 +416,20 @@ export function createLibrary({ book, open, go }) {
       if (isOld) plan(); // once more, when it is seen
     },
     focus(key) {
-      const card = [...cards.values()].find((each) => each.key === key);
-      if (card && !card.node.hidden) card.card.focus({ preventScroll: true });
+      const cell = [...cells.values()].find((each) => each.key === key);
+      if (cell && !cell.node.hidden) cell.focus();
       else if (search.isActive) search.focus();
       else add.focus({ preventScroll: true });
     },
     destroy() {
       gone = true;
       clearTimeout(timer);
-      for (const card of cards.values()) card.destroy();
+      clearTimeout(drawTimer);
+      for (const cell of cells.values()) cell.destroy();
       stop();
       stopArrival();
       removeEventListener('popstate', onpopstate);
+      removeEventListener('beforeprint', drawAll);
       search.destroy();
     },
   };

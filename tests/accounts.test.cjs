@@ -1206,6 +1206,210 @@ const tests = {
     assert.ok(steps > 150, `only ${steps} steps`);
   },
 
+  async 'three devices that write on days, delete them and bring them back end the same, each place with its image'() {
+    const { a, b, email } = await pair();
+    const c = await device();
+    await signIn(c, email);
+    await sync(c);
+    const all = [a, b, c];
+    let state = Number(process.env.SEED ?? 20270101);
+    const random = (most) => { // mulberry32
+      state = (state + 0x6D2B79F5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) % most;
+    };
+    let noFiles = false; // no image comes in for a while, as on a device that has not got round to them
+    for (const page of all) {
+      await page.context().route('**/storage/v1/object/authenticated/**', (route) => (noFiles ? route.fulfill({ status: 503, body: '{}' }) : route.continue()));
+    }
+    const dates = ['2026-12-10', '2026-12-11'];
+    const act = (page, how, date, mark, which) => page.evaluate(async ([does, day, text, place]) => {
+      const here = await journals.byDate(day);
+      if (!here) {
+        if (does === 'write') await journals.create({ date: day, page: [{ text }] });
+        return;
+      }
+      const blocks = here.page ?? [];
+      const own = await images.list({ journalId: here.id, coming: true });
+      const one = own[place % (own.length || 1)];
+      if (does === 'write') await journals.update(here.id, { page: [...blocks, { text }] });
+      if (does === 'add') {
+        const made = await images.add({ journalId: here.id, kind: 'page', file: await picture() });
+        await journals.update(here.id, { page: [...blocks, { image: made.id }] });
+      }
+      if (does === 'trade') {
+        const trade = await trades.create(here.id, { notes: text });
+        await images.add({ journalId: here.id, tradeId: trade.id, kind: 'entry', file: await picture() });
+      }
+      if (does === 'caption' && one) await images.update(one.id, { caption: text });
+      if (does === 'take' && one) {
+        await journals.update(here.id, { page: blocks.filter(({ image }) => image !== one.id) });
+        await images.remove(one.id);
+      }
+      if (does === 'delete') await journals.remove(here.id);
+    }, [how, date, mark, which]);
+    const ways = ['write', 'write', 'add', 'add', 'trade', 'caption', 'take', 'delete'];
+    for (let round = 0; round < 12; round += 1) {
+      noFiles = random(3) === 0;
+      for (let i = 0; i < 12; i += 1) {
+        const page = all[random(3)];
+        if (random(3)) await act(page, ways[random(ways.length)], dates[random(2)], `w${round}-${i}`, random(100));
+        else await page.evaluate(() => syncing.sync());
+      }
+      noFiles = false;
+      await sync(...all, ...all, ...all);
+      const now = await Promise.all(all.map((page) => page.evaluate(() => everything())));
+      const label = `seed ${process.env.SEED ?? ''} round ${round}`;
+      for (const other of now.slice(1)) assert.deepEqual(other, now[0], label);
+      const [{ journals: days, images: pictures }] = now;
+      assert.ok(pictures.every(({ sum }) => sum), `${label}: an image without its bytes`);
+      for (const { page: blocks } of days) {
+        for (const { image } of blocks ?? []) assert.ok(!image || pictures.some(({ id }) => id === image), `${label}: an empty place for ${image}`);
+      }
+      assert.deepEqual(await leftOver(...all), [0, 0, 0], label);
+    }
+  },
+
+  async 'a day that is kept has no place for an image that was deleted before it came'() {
+    const { a, b } = await pair();
+    const day = await makeDay(a, '2026-12-10', 'from a');
+    await sync(a);
+    await b.context().route('**/storage/v1/object/authenticated/**', (route) => route.fulfill({ status: 503, body: '{}' }));
+    await standing(b);
+    await write(b, day.id, 'from b');
+    await a.evaluate((id) => journals.remove(id), day.id);
+    await sync(a);
+    await b.context().unroute('**/storage/v1/object/authenticated/**');
+    await sync(b, a, b);
+    const { journals: [kept], images: none } = await same(a, b);
+    assert.deepEqual([kept.page, none], [[{ text: 'from a' }, { text: 'from b' }], []]);
+  },
+
+  async 'the images of an open day come first, and what is written goes out between the others'() {
+    const email = newEmail();
+    const [a, b] = [await device(), await device()];
+    await signUp(a, email);
+    const days = [];
+    for (let i = 1; i <= 9; i += 1) days.push(await makeDay(a, `2026-12-0${i}`, `day ${i}`, `rgb(${i}, 0, 0)`));
+    await sync(a);
+    const asked = [];
+    const held = [];
+    await b.context().route('**/storage/v1/object/authenticated/**', async (route) => {
+      asked.push(route.request().url().split('/').at(-1));
+      await new Promise((resolve) => { held.push(resolve); });
+      await route.continue().catch(() => {});
+    });
+    await signIn(b, email);
+    await becomes(async () => asked.length, 3);
+    // All is saved and there; only the images are still to come, and nobody is told that they are changes.
+    assert.deepEqual(await b.evaluate(async () => {
+      const { state, left, coming } = syncing.getStatus();
+      return [state, left, coming, await syncing.countLeft(), (await journals.list()).length];
+    }), ['saved', 0, 9, 0, 9]);
+    const wanted = days.map(({ image }) => image).filter((image) => !asked.includes(image)).at(-1);
+    const { id } = days.find(({ image }) => image === wanted);
+    assert.deepEqual(await b.evaluate((day) => images.list({ journalId: day }), id), []);
+    held.shift()();
+    await becomes(async () => asked.length, 4);
+    assert.equal(asked[3], wanted);
+    // Written while the others are on their way, it does not wait for all of them.
+    await write(b, id, 'written meanwhile');
+    const ended = b.evaluate(() => syncing.sync());
+    while (held.length) held.shift()();
+    await becomes(async () => asked.length, 7);
+    assert.ok(wordsOfPage((await direct(`/rest/v1/records?select=data&store=eq.journals&id=eq.${id}`, {
+      token: await b.evaluate(() => JSON.parse(localStorage['aevum-session']).access_token) })).said[0].data.page).includes('written meanwhile'));
+    for (let i = 0; i < 20 && asked.length < 9; i += 1) { while (held.length) held.shift()(); await wait(50); }
+    const letGo = setInterval(() => { while (held.length) held.shift()(); }, 20);
+    await ended;
+    clearInterval(letGo);
+    assert.equal(new Set(asked).size, asked.length, 'an image was fetched twice');
+    await sync(a, b);
+    await same(a, b);
+    // What a page in another tab looks for is known to the one that fetches.
+    const tab = await visit(await b.context().newPage());
+    const wishesOf = (page) => page.evaluate(async () => (await import('/js/data/pictures.js')).wishes()[0]);
+    await wishesOf(b);
+    await tab.evaluate(async () => (await import('/js/data/pictures.js')).wish(['from the other tab']));
+    await becomes(() => wishesOf(b), 'from the other tab');
+  },
+
+  async 'what this browser has sent is not fetched back, and nothing of another device is missed for it'() {
+    const { a, b } = await pair();
+    const day = await makeDay(a, '2026-12-10', 'start');
+    await sync(a, b);
+    let rows = [];
+    a.on('response', async (response) => {
+      if (/rest\/v1\/records\?/.test(response.url())) rows.push(...await response.json().catch(() => []));
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await write(a, day.id, `a${i}`);
+      await sync(a);
+    }
+    await sync(a);
+    assert.deepEqual(rows, []);
+    // Written by the other between two of its own, which have a higher rev than that.
+    await b.evaluate(() => transactions.create({ type: 'expense', amountCents: 5, date: '2026-12-10', category: 'Other' }));
+    await sync(b);
+    const release = await holdRows(a);
+    const round = a.evaluate(() => syncing.sync());
+    await release.there;
+    await b.evaluate(() => transactions.create({ type: 'expense', amountCents: 7, date: '2026-12-10', category: 'Other' }));
+    await sync(b);
+    await write(a, day.id, 'between');
+    release.release();
+    await round;
+    await sync(a, b);
+    await same(a, b);
+    assert.deepEqual([...new Set(rows.map(({ store }) => store))], ['transactions']);
+    // After a reload, and with the browser emptied, all the same.
+    await visitAgain(a);
+    await write(a, day.id, 'after');
+    await sync(a, b);
+    await same(a, b);
+  },
+
+  async 'writing on and on is sent now and then, and at once when the page is left'() {
+    const { a, b } = await pair();
+    const day = await makeDay(a, '2026-12-10', 'start');
+    await sync(a);
+    let sent = 0;
+    a.on('request', (request) => { if (/push_records/.test(request.url())) sent += 1; });
+    for (let i = 0; i < 12; i += 1) {
+      await write(a, day.id, `w${i}`);
+      await wait(500);
+    }
+    assert.ok(sent <= 1, `sent ${sent} times in 6 s`);
+    await a.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await becomes(() => a.evaluate(() => syncing.countLeft()), 0);
+    await sync(a, b);
+    assert.ok((await dayOf(b, '2026-12-10')).words.endsWith('w11'));
+  },
+
+  async 'the later change counts also when one of the clocks is wrong'() {
+    const { a, b } = await pair();
+    await b.context().addInitScript(() => {
+      const RealDate = Date;
+      window.Date = class extends RealDate {
+        constructor(...given) { super(...(given.length ? given : [RealDate.now() - 3600000])); }
+        static now() { return RealDate.now() - 3600000; }
+      };
+    });
+    await visitAgain(b);
+    const id = await a.evaluate(async () => (await journals.create({ date: '2026-12-10' })).id);
+    await sync(a, b);
+    await Promise.all([offline(a), offline(b)]);
+    await a.evaluate((day) => journals.update(day, { pnlCents: 100 }), id);
+    await wait(2500); // the account says its time in whole seconds
+    await b.evaluate((day) => journals.update(day, { pnlCents: 200 }), id);
+    await Promise.all([offline(a, false), offline(b, false)]);
+    await sync(a, b, a);
+    const { journals: [day] } = await same(a, b);
+    assert.equal(day.pnlCents, 200);
+    assert.ok(wordsOfPage(day.page).includes('$1.00'));
+  },
+
   async 'two days that trade dates'() {
     const { a, b } = await pair();
     const [one, two] = [await makeDay(a, '2026-03-11', 'one'), await makeDay(a, '2026-03-12', 'two', 'blue')];
@@ -1953,6 +2157,46 @@ const tests = {
       assert.deepEqual((await databases(page)).filter((name) => name !== 'aevum'), []);
       assert.equal(sql(`select count(*) from auth.users where email = '${second}'`), '0');
       assert.equal(sql(`select count(*) from auth.users where email = '${first}'`), '1');
+    }
+  },
+
+  async 'images on the way are no changes to the window, and a copy waits for them or is made without them'() {
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      const email = newEmail();
+      const a = await device();
+      await signUp(a, email);
+      for (let i = 1; i <= 5; i += 1) await makeDay(a, `2026-12-0${i}`, `day ${i}`);
+      await sync(a);
+      const { page } = await site({ width, height }, '#journal');
+      let release;
+      const held = new Promise((resolve) => { release = resolve; });
+      await page.context().route('**/storage/v1/object/authenticated/**', async (route) => {
+        await held;
+        await route.continue().catch(() => {});
+      });
+      await page.locator('.shell-header .account-link').click();
+      await page.getByRole('button', { name: 'Sign in with email' }).click();
+      await page.fill('input[type=email]', email);
+      await page.fill('input[type=password]', PASSWORD);
+      await page.keyboard.press('Enter');
+      await page.locator('.journal-card').nth(4).waitFor();
+      await page.locator('.shell-header .account-link').click();
+      await page.getByText('Everything is saved to your account. 5 images still on the way to this device.').waitFor();
+      await page.getByRole('button', { name: 'Save a copy' }).click();
+      await page.getByText('The copy is made once they are here.').waitFor();
+      await shot(page, `images-coming-${width}`);
+      const save = async (press) => (await Promise.all([page.waitForEvent('download'), press()]))[0];
+      await save(() => page.getByRole('button', { name: 'Save without them' }).click());
+      await page.getByText('5 images had not reached this device yet').waitFor();
+      await page.getByRole('button', { name: 'Save a copy' }).click();
+      await page.getByText('The copy is made once they are here.').waitFor();
+      await save(async () => release());
+      await page.getByText('5 trades, 5 images and').waitFor();
+      assert.equal(await page.getByText('had not reached this device').count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Save without them' }).count(), 0);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert.deepEqual(page.errors, []);
+      await page.context().close();
     }
   },
 
