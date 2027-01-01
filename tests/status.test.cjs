@@ -236,7 +236,7 @@ const tests = {
       const page = await open('#calendar', { who, answer: 'away', unsent: true });
       await pass(page, 6 * MINUTE);
       await says(page, words);
-      for (const [width, height] of [[320, 640], [360, 740], [390, 844], [600, 800], [768, 1024], [861, 900], [940, 800], [1001, 800], [1024, 768], [1101, 800], [1440, 900]]) {
+      for (const [width, height] of [[320, 640], [360, 740], [390, 844], [600, 800], [768, 1024], [861, 900], [940, 800], [1001, 800], [1024, 768], [1061, 800], [1161, 800], [1440, 900]]) {
         await page.setViewportSize({ width, height });
         const state = await page.evaluate(() => {
           const box = (selector) => document.querySelector(selector).getBoundingClientRect();
