@@ -1,31 +1,16 @@
 // When writing is stored: node tests/autosave.test.cjs [words of a name]
 // js/sections/journal/autosave.js alone, in a page whose clock only moves when it is told to.
-// Needs Playwright, which only the tests use.
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const http = require('node:http');
-const path = require('node:path');
-const { chromium } = require('playwright');
+const { serve, at, newPage, run } = require('./helpers/web.cjs');
 
-const ROOT = path.join(__dirname, '..');
-const server = http.createServer((request, response) => {
-  const { pathname } = new URL(request.url, 'http://x');
-  const isPage = pathname === '/';
-  fs.readFile(path.join(ROOT, isPage ? 'index.html' : pathname), (error, body) => {
-    response.writeHead(error ? 404 : 200, { 'content-type': isPage ? 'text/html' : 'text/javascript' });
-    response.end(isPage ? '<title>blank</title><textarea></textarea>' : body);
-  });
-});
-
-let browser;
-let address;
+serve({ pages: { '/blank': '<!doctype html><title>blank</title><textarea></textarea>' } });
 
 /** A page with an autosave whose saves take `slow` ms. window.saves: { at, value, running } for each. */
 async function open({ slow = 0 } = {}) {
-  const page = await browser.newPage();
+  const page = await newPage({ now: null });
   await page.clock.install({ time: 0 });
-  await page.goto(address);
+  await page.goto(at('blank'));
   await page.clock.pauseAt(1000);
   await page.evaluate(async (takes) => {
     const { createAutosave } = await import('/js/sections/journal/autosave.js');
@@ -210,26 +195,39 @@ const tests = {
     await page.clock.runFor(4000);
     assert.deepEqual(await now(), ['two ABCD\nend', 8]);
   },
+
+  async 'what cannot be stored is kept as a draft, never saved, and put back on what it was written on'() {
+    const page = await open();
+    await page.evaluate(async () => {
+      const { createAutosave } = await import('/js/sections/journal/autosave.js');
+      const { draftsOf } = await import('/js/data/drafts.js');
+      window.sent = [];
+      window.drafts = draftsOf('trade:1');
+      window.mount = (stored) => {
+        const control = document.body.appendChild(document.createElement('textarea'));
+        const field = { control, error: null, setError(message) { field.error = message; } };
+        const form = createAutosave({ drafts, async save(patch, seen) { sent.push([patch, seen]); } });
+        form.bind(field, 'notes', { value: stored, parse(text) { if (text.length > 9) throw new Error('Too long'); return text; } });
+        window.write = (text) => { control.value = text; control.dispatchEvent(new InputEvent('input', { bubbles: true })); };
+        return { form, field };
+      };
+      window.one = mount('one\ntwo');
+      write('one\ntwo and more');
+      one.form.destroy();
+    });
+    await page.clock.runFor(1000);
+    assert.deepEqual(await page.evaluate(() => [sent, drafts.any, one.form.stuck, one.form.invalid]), [[], true, false, true]);
+    // Somebody else has written since: both are there, and the base is theirs now.
+    assert.deepEqual(await page.evaluate(() => {
+      window.two = mount('ONE\ntwo');
+      two.form.take({ notes: 'ONE\ntwo' });
+      return [two.field.control.value, two.field.error, two.form.invalid];
+    }), ['ONE\ntwo and more', 'Too long', true]);
+    await page.evaluate(() => write('ONE\ntwo!'));
+    await page.clock.runFor(1000);
+    assert.deepEqual(await page.evaluate(() => [sent, drafts.any, two.field.error]),
+      [[[{ notes: 'ONE\ntwo!' }, { notes: 'ONE\ntwo' }]], false, null]);
+  },
 };
 
-(async () => {
-  const words = process.argv.slice(2).join(' ').toLowerCase().split(/\s+/);
-  const chosen = Object.entries(tests).filter(([name]) => words.every((word) => name.toLowerCase().includes(word)));
-  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
-  address = `http://127.0.0.1:${server.address().port}/`;
-  browser = await chromium.launch();
-  let failed = 0;
-  for (const [name, run] of chosen) {
-    try {
-      await run();
-      console.log(`ok    ${name}`);
-    } catch (error) {
-      failed += 1;
-      console.log(`FAIL  ${name}\n      ${error.stack.split('\n').slice(0, 14).join('\n      ')}`);
-    }
-  }
-  await browser.close();
-  server.close();
-  console.log(chosen.length === 0 ? 'no test has that in its name' : failed ? `${failed} failed` : 'all passed');
-  process.exitCode = failed || !chosen.length ? 1 : 0;
-})();
+run(tests);

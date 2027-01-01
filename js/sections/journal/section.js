@@ -1,14 +1,15 @@
 // A book, which is the Journal or the backtests: all days as a wall of cards, or one day in full.
 // The wall stays built behind an open day, so Back finds it as it was left.
 
-import { addressOf } from '../../router.js';
-import { errorState, notify, useStyles } from '../../ui.js';
+import { TITLES, addressOf, callThis } from '../../app/router.js';
+import { errorState, notify, useStyles } from '../../app/ui.js';
 import { createDay, createOffer } from './day.js';
-import { pageOf } from './earlier.js';
+import { pageOf } from '../../data/earlier.js';
 import { createLibrary } from './library.js';
+import { isPlausible } from './wording.js';
 
 /** book: see books.js. The rest is what every section is given. */
-export function createBookSection(book, { body, go, detail }) {
+export function createBookSection(book, { body, go, detail, origin = () => null, goBack }) {
   const { section, images, keyOf } = book;
   useStyles('journal');
   const scroller = body.closest('.shell-sheet') ?? document.scrollingElement;
@@ -30,7 +31,7 @@ export function createBookSection(book, { body, go, detail }) {
   // The address changes without a new step in the history: Back must not lead to a day that has
   // moved or is no longer there. The router reads the address again when it hears this event.
   function follow(key = '') {
-    history.replaceState(null, '', location.pathname + location.search + addressOf({ section, detail: key }));
+    history.replaceState(history.state, '', location.pathname + location.search + addressOf({ section, detail: key }));
     dispatchEvent(new PopStateEvent('popstate'));
   }
 
@@ -53,20 +54,27 @@ export function createBookSection(book, { body, go, detail }) {
   async function showDay(key, focus) {
     const mine = ++turn;
     let view;
-    const back = () => go(section);
+    // Opened from another section, such as the Calendar, a day leads back there.
+    const from = origin();
+    const isVisit = Boolean(from && from.section !== section);
+    const back = isVisit ? goBack : () => go(section);
+    const backTo = isVisit ? TITLES[from.section] : book.words.all;
+    const kept = (next) => (keyOf(next) === day?.key ? showDay(day.key, true) : follow(keyOf(next)));
     try {
       const journal = await book.find(key);
       const blocks = journal && pageOf(journal, journal.page ? [] : await images.list({ journalId: journal.id, tradeId: null, coming: true }));
       const number = book.oneADay || !journal ? null : await numberOf(journal);
       if (mine !== turn) return;
-      if (!journal && !book.oneADay) { // deleted meanwhile, or an address from somewhere else
-        notify('That backtest no longer exists.');
+      if (number) callThis(`Backtest ${number}`); // a day is called by its date, which the address holds
+      // Deleted meanwhile, or an address from somewhere else. A day of the year 2 is opened if it is there, but not begun.
+      if (!journal && !(book.oneADay && isPlausible(key))) {
+        if (!book.oneADay) notify('That backtest no longer exists.');
         follow();
         return;
       }
       view = journal
-        ? createDay({ book, journal, number, blocks, back, onMove: (next) => follow(keyOf(next)), onRemoved: () => follow(), onLost: () => showDay(key, false) })
-        : createOffer({ book, date: key, back, onCreated: () => showDay(key, true) });
+        ? createDay({ book, journal, number, blocks, back, backTo, onMove: (next) => follow(keyOf(next)), onRemoved: () => follow(), onLost: () => showDay(day?.key ?? key, false), onKept: kept })
+        : createOffer({ book, date: key, back, backTo, onCreated: () => showDay(key, true) });
     } catch (error) {
       if (mine !== turn) return;
       view = { node: errorState(error, () => showDay(key, true)), key: null, destroy() {} };
@@ -89,9 +97,10 @@ export function createBookSection(book, { body, go, detail }) {
     if (focus) library.focus(from);
   }
 
-  function show(next, focus) {
-    if (!book.isKey(next)) showWall(focus);
-    else if (next !== day?.key) showDay(next, focus);
+  /** Resolves once it stands. */
+  async function show(next, focus) {
+    if (!book.isKey(next)) await showWall(focus);
+    else if (next !== day?.key) await showDay(next, focus);
     else turn++; // back again before another day had been read
   }
 

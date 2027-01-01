@@ -1,4 +1,5 @@
 # Every test, on every pull request and on main. Nothing here reaches the live site or its database.
+# In three parts at once; the output of a failed file is at the end of its part. See tests/README.md.
 name: Tests
 on:
   pull_request:
@@ -7,28 +8,43 @@ on:
 permissions:
   contents: read
 jobs:
-  tests:
+  part:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include: # the shares hold every file but accounts, also one that is added later
+          - { name: accounts, run: accounts }
+          - { name: site 1 of 2, run: --share=1/2 }
+          - { name: site 2 of 2, run: --share=2/2 }
     env:
       NODE_PATH: ${{ github.workspace }}/../playwright/node_modules
+      PLAYWRIGHT: 1.63.0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Check that the files hang together
+        run: node tools/check-structure.cjs
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: chromium-${{ runner.os }}-${{ env.PLAYWRIGHT }}
       - name: Install the browser
         run: |
-          npm install --prefix ../playwright playwright@1.63.0
+          npm install --prefix ../playwright playwright@$PLAYWRIGHT
           ../playwright/node_modules/.bin/playwright install --with-deps chromium
       - name: Start the accounts
+        if: matrix.run == 'accounts'
         run: bash tests/supabase.sh
       - name: Run the tests
-        run: |
-          failed=0
-          for test in tests/*.test.cjs; do
-            echo "::group::$test"
-            node "$test" || { failed=1; echo "::error::$test failed"; }
-            echo "::endgroup::"
-          done
-          exit $failed
+        run: node tests/run.cjs ${{ matrix.run }}
+  tests: # one answer for all the parts
+    if: always()
+    needs: part
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.part.result }}" = success

@@ -17,6 +17,7 @@
   background-color: var(--backdrop-colour);
   background-image: var(--backdrop-image);
 
+  --lifted: rgb(255 253 246 / .55); /* a card that is pointed at, pressed or chosen */
   --margin: clamp(24px, 8vw, 168px);
   --gap: clamp(12px, 2vw, 32px);
   --row: clamp(150px, calc(28 * var(--vh)), 340px);
@@ -208,7 +209,7 @@
 /* ---------- States ---------- */
 
 @media (hover: hover) {
-  .card:hover .card-face { transform: translateY(-3px) scale(1.014, 1.028); background-color: rgb(255 253 246 / .55); }
+  .card:hover .card-face { transform: translateY(-3px) scale(1.014, 1.028); background-color: var(--lifted); }
   .card:hover .card-face::before { opacity: 1; }
   .card:hover .card-line rect { stroke-dashoffset: 0; opacity: .8; transition-duration: 1.2s, .2s; }
   .card:hover .card-arrow { clip-path: inset(-2px -2px -2px 0); transform: none; transition-duration: .8s, .9s; }
@@ -224,17 +225,17 @@
   outline-offset: 5px;
 }
 
-.card:focus-visible .card-face { background-color: rgb(255 253 246 / .55); }
+.card:focus-visible .card-face { background-color: var(--lifted); }
 .card:focus-visible .card-arrow { clip-path: inset(-2px -2px -2px 0); transform: none; opacity: 1; }
 
 /* Pressed: the paper goes back down to the sheet. */
-.card:active .card-face { transform: none; background-color: rgb(255 253 246 / .55); transition-duration: .18s; }
+.card:active .card-face { transform: none; background-color: var(--lifted); transition-duration: .18s; }
 .card:active .card-face::before { opacity: 0; transition-duration: .18s; }
 .card:active .card-line rect { stroke-dashoffset: 0; opacity: .8; transition-duration: .32s, .1s; }
 .card:active .card-arrow { color: var(--crimson-deep); opacity: 1; }
 
 /* Chosen: it keeps the look of being pressed until its page comes. */
-.card.is-chosen .card-face { background-color: rgb(255 253 246 / .55); }
+.card.is-chosen .card-face { background-color: var(--lifted); }
 .card.is-chosen .card-line rect { stroke-dashoffset: 0; opacity: .8; }
 .card.is-chosen .card-arrow { color: var(--crimson-deep); clip-path: inset(-2px -2px -2px 0); transform: none; opacity: 1; }
 

@@ -2,7 +2,8 @@
 
 A personal trading journal. The entrance is an ink tree with falling crimson leaves, the name and an ENTER button. ENTER descends through the painting to the dashboard, which has four cards: Journal, Calendar, Expenses and Refinement. A card that is pressed is zoomed into, and its page is there. Journal, Calendar and Expenses are working pages; Refinement is a placeholder. Anyone can look around; writing needs an account, and what is written is kept in it and follows its owner to every device.
 
-How it is put together, the design system and what is left to do: [docs/PROJECT.md](docs/PROJECT.md).
+- Where everything is: [docs/MAP.md](docs/MAP.md)
+- What is live, and what is waiting: [docs/STATUS.md](docs/STATUS.md)
 
 ## Run it
 
@@ -17,12 +18,14 @@ Then open http://localhost:8000. It has to be served; opening `index.html` strai
 ## Test it
 
 ```
-node tests/platform.test.cjs
+node tests/run.cjs
 ```
 
-That walks through everything. `entrance`, `navigation`, `data`, `journal`, `backtest`, `trades`, `calendar`, `expenses`, `performance` and `gate` test the parts. `accounts` needs a Supabase of its own on this computer, which `tests/supabase.sh` starts in Docker.
+That runs every test, several at a time. What each file covers, and how to run one of them or only what changed: [tests/README.md](tests/README.md).
 
 This needs [Playwright](https://playwright.dev) and its Chromium installed; the site itself does not. Add words to run only the tests whose names contain them all, as in `node tests/entrance.test.cjs keyboard`.
+
+After adding, moving or deleting a file, `node tools/check-structure.cjs` says whether the files still hang together and the map is right. It needs nothing installed.
 
 ## Licence of the font
 

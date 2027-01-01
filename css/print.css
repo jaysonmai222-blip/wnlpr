@@ -1,0 +1,52 @@
+/* On paper: whole pages instead of one sheet that scrolls, and nothing to press. Fetched by js/app/screens.js
+   with the first section. */
+
+@media print {
+  @page { margin: 14mm; }
+
+  :root { --paper: #fff; --sheet: #fff; --paper-image: none; --vh: 1vh; }
+  html, body { height: auto; overflow: visible; background: none; }
+  [data-screen="section"] :is(.scene, .dashboard), dialog, .ui-notices { display: none !important; }
+
+  .shell, .shell-sheet { position: static; height: auto; overflow: visible; padding: 0; background: none; }
+  .shell-main { max-width: none; }
+
+  /* What is only there to be pressed or filled in. */
+  .shell-header, .ui-button, .ui-hint, .ui-error, .tag-panel,
+  .journal-back, .journal-beside, .journal-save, .journal-end, .journal-add, .journal-empty,
+  .journal-overview > .journal-heading, .journal-overview-facts, .trade-none, .trade-sign, .trade-foot, .gallery-add, .gallery-progress,
+  .page-foot, .page-remove,
+  .calendar-turn, .calendar-choices,
+  .expenses-filters, .expenses-row-actions, .performance-ranges, .performance-tip { display: none !important; }
+
+  /* Rows and cards out of sight are not skipped here. */
+  .shell :is(.journal-card, .expenses-row) { content-visibility: visible; }
+  .journal-cell, .expenses-row, .trade-heading, .page-figure, .page-open, .gallery-item,
+  .calendar-figures, .calendar-grid tr, .calendar-period, .performance-figures, .performance-course { break-inside: avoid; }
+  h1, h2, h3, .journal-day-head, .expenses-history-head, .performance-head, .calendar-subtitle { break-after: avoid; }
+  p { orphans: 3; widows: 3; }
+
+  /* The washes are what tells a good day from a bad one. */
+  .calendar-day, .calendar-key, .journal-card { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
+  /* A day: its words and charts straight on the paper. */
+  .shell .page-sheet { min-height: 0; padding: 0; border: 0; outline: 0; background: none; font-size: 11pt; line-height: 1.6; }
+  .shell .page-sheet.is-empty::before { content: none; }
+  .shell .page-sheet > p { max-width: none; }
+  .shell .page-open { border: 0; }
+  .shell .page-open img { max-height: 210mm; }
+  .shell .journal-section { margin-top: 8mm; border: 0; }
+  .journal-more:not([open]) { display: none; }
+  .journal-more > summary { display: none; }
+  .shell .ui-control { min-height: 0; padding: 0; border: 0; background: none !important; resize: none; }
+  .shell .ui-control::placeholder { color: transparent; }
+
+  .shell .journal-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .shell .journal-library { padding-bottom: 0; }
+
+  /* The month on one page, its days in the whole width. */
+  .shell .calendar-grid { --cell: 17mm; }
+
+  .shell .performance { margin-bottom: 9mm; }
+  .shell .performance-curve, .shell .performance-plot { height: auto; } /* drawn anew for it by curve.js */
+}

@@ -89,6 +89,7 @@ docker run -d --name storage --network host \
 wait_for storage answers http://localhost:5000/status
 
 sql postgres < "$ROOT/supabase/schema.sql"
+for _ in 1 2; do sql postgres < "$ROOT/supabase/limits.sql"; done # twice has to do no harm
 
 docker run -d --name rest --network host \
   -e PGRST_SERVER_PORT=3001 -e PGRST_DB_URI=postgres://authenticator:postgres@127.0.0.1:5432/postgres \

@@ -2,7 +2,7 @@
 
 import { subscribe, tags } from '../../data/store.js';
 import { tagKey } from '../../data/schema.js';
-import { button, el, field, input, notify, useStyles } from '../../ui.js';
+import { button, el, field, input, notify, useStyles } from '../../app/ui.js';
 
 useStyles('trades');
 

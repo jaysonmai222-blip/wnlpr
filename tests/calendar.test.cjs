@@ -1,35 +1,11 @@
 // The calendar page in a real browser: node tests/calendar.test.cjs
-// The journal page is a stand-in. Needs Playwright; words after the name pick out tests.
+// The journal page is a stand-in.
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const http = require('node:http');
-const path = require('node:path');
-const { chromium } = require('playwright');
+const { at, newContext, script, run } = require('./helpers/web.cjs');
 
-const ROOT = path.join(__dirname, '..');
-const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2' };
 const NOW = new Date(2026, 11, 15, 12);
 const TENTH = '2026-12-10';
-
-const server = http.createServer((request, response) => {
-  const name = new URL(request.url, 'http://x').pathname;
-  if (name === '/js/config.js') { // no accounts: everything stays in the browser
-    response.writeHead(200, { 'content-type': 'text/javascript' });
-    response.end("export const SUPABASE = { url: '', key: '' };");
-    return;
-  }
-  if (name === '/blank') {
-    response.writeHead(200, { 'content-type': 'text/html' });
-    response.end('<!doctype html><title>blank</title>');
-    return;
-  }
-  const file = path.join(ROOT, name === '/' ? 'index.html' : name);
-  fs.readFile(file, (error, body) => {
-    response.writeHead(error ? 404 : 200, { 'content-type': TYPES[path.extname(file)] ?? 'text/plain' });
-    response.end(error ? '' : body);
-  });
-});
 
 const JOURNAL = `export function createSection({ body, detail }) {
   const title = document.createElement('h1');
@@ -38,25 +14,18 @@ const JOURNAL = `export function createSection({ body, detail }) {
   return { update(next) { title.textContent = 'journal:' + next; }, destroy() {} };
 }`;
 
-let browser;
-let address;
-let contexts = [];
-const complaints = [];
-
-async function context(size = [1440, 900], now = NOW) {
-  const made = await browser.newContext({ viewport: { width: size[0], height: size[1] } });
-  contexts.push(made);
-  await made.route('**/js/sections/journal.js*', (route) => route.fulfill({ contentType: 'text/javascript', body: JOURNAL }));
+/** now: when the page thinks it is; its timers stand under page.clock too. null for the tests' own day. */
+async function context(size, now = NOW) {
+  const made = await newContext({ size, now: null });
+  await made.route('**/js/sections/journal.js*', script(JOURNAL));
   if (now) await made.clock.install({ time: now });
   return made;
 }
 
 /** A page with the store at hand; days: { date: [cents or null of each trade] }. */
-async function tab(made, days = {}, where = '/blank') {
+async function tab(made, days = {}, where = 'blank') {
   const page = await made.newPage();
-  page.on('pageerror', (error) => complaints.push(error.message));
-  page.on('console', (message) => message.type() === 'error' && complaints.push(message.text()));
-  await page.goto(address + where);
+  await page.goto(at(where));
   await page.evaluate(async (all) => {
     window.store = await import('/js/data/store.js');
     for (const [date, cents] of Object.entries(all)) {
@@ -68,7 +37,7 @@ async function tab(made, days = {}, where = '/blank') {
 }
 
 async function calendar(made, detail = '') {
-  const page = await tab(made, {}, `/#calendar${detail && `/${detail}`}`);
+  const page = await tab(made, {}, `#calendar${detail && `/${detail}`}`);
   await page.waitForSelector('.calendar-day');
   // On arrival the page as a whole takes the focus; only then is it the test's to move.
   await page.waitForFunction(() => document.activeElement.matches('.shell-main'));
@@ -210,6 +179,27 @@ const tests = {
     await at('ArrowLeft', '2026-12-31');
   },
 
+  async 'the chosen period is still chosen after a look at a day'() {
+    const { page } = await open({ [TENTH]: [1000], '2026-11-02': [500] }, '2026-12');
+    const pressed = () => page.locator('[data-period][aria-pressed="true"]').evaluateAll((all) => all.map((node) => node.dataset.period));
+    const look = async () => {
+      await cell(page, TENTH).click();
+      await journal(page, TENTH);
+      await page.goBack();
+      await shows(page, TENTH, 'win');
+    };
+    await page.click('[data-period="month"]');
+    await look();
+    assert.deepEqual(await pressed(), ['month']);
+    assert.equal(await value(page, 'period', 'pnl'), '+$10.00');
+    await page.getByLabel('From').fill('2026-11-01');
+    await page.getByLabel('To', { exact: true }).fill('2026-11-30');
+    await look();
+    assert.deepEqual(await pressed(), []);
+    assert.deepEqual([await page.getByLabel('From', { exact: true }).inputValue(), await page.getByLabel('To', { exact: true }).inputValue()], ['2026-11-01', '2026-11-30']);
+    assert.equal(await value(page, 'period', 'pnl'), '+$5.00');
+  },
+
   async 'the month and the period add up, break-evens left out'() {
     const { page } = await open({
       '2026-12-01': [10000, 5000, 0], '2026-12-02': [-4000], '2026-12-03': [0], '2026-12-04': [null],
@@ -311,6 +301,66 @@ const tests = {
     assert.equal((await other.evaluate(() => store.journals.list())).length, 2);
   },
 
+  async 'no journal is offered in a year that nobody means'() {
+    const page = await calendar(await context(), '0002-01');
+    await month(page, 'December 2026');
+    await page.evaluate(() => { location.hash = '#calendar/1900-01'; });
+    await month(page, 'January 1900');
+    assert.equal(await page.locator('.calendar-turn.is-back').isDisabled(), true);
+    await cell(page, '1900-01-01').focus();
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('PageUp');
+    assert.match(page.url(), /1900-01$/);
+  },
+
+  async 'only what changes a day is read again'() {
+    const { other, page } = await open({ [TENTH]: [100] });
+    await page.evaluate(() => {
+      window.reads = 0;
+      const { getAll } = IDBObjectStore.prototype;
+      IDBObjectStore.prototype.getAll = function counted(...given) {
+        if (this.name === 'journals') window.reads += 1;
+        return getAll.apply(this, given);
+      };
+    });
+    await other.evaluate(async () => {
+      await store.transactions.create({ type: 'expense', amountCents: 100, date: '2026-12-10', category: 'Other' });
+      await store.settings.update({ startingBalanceCents: 100 });
+      await store.tags.add('New');
+      await store.backtestBook.journals.create({});
+    });
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => window.reads), 0);
+    await other.evaluate(async (date) => store.trades.create((await store.journals.byDate(date)).id, { pnlCents: 100 }), TENTH);
+    await page.waitForFunction(() => window.reads > 0);
+  },
+
+  async 'with text twice as large nothing overlaps or is cut'() {
+    const { page } = await open({
+      '2026-12-01': [35000], '2026-12-02': [-124000], '2026-12-03': [123456789], '2026-12-04': [40, null],
+      '2026-12-05': [-99999999], '2026-12-07': [1235000], '2026-12-11': Array(12).fill(null).with(0, -99999999),
+    });
+    await page.addStyleTag({ content: 'html { font-size: 200% !important; }' });
+    for (const [width, height] of [[320, 640], [390, 844], [768, 1024], [1440, 900]]) {
+      await page.setViewportSize({ width, height });
+      for (const at of ['2026-12', '2026-09']) {
+        await page.evaluate((to) => { location.hash = `#calendar/${to}`; }, at);
+        await page.waitForSelector(`[data-date="${at}-01"]`);
+        const wrong = await page.evaluate(() => {
+          const written = [...document.querySelectorAll('.calendar-page :is(h1, h2, dt, dd, th, .calendar-number, .calendar-full, .calendar-short, .calendar-outside, .ui-button)')]
+            .map((node) => { const range = document.createRange(); range.selectNodeContents(node); return { text: node.textContent, box: range.getBoundingClientRect() }; })
+            .filter(({ box, text }) => text && box.width);
+          const edge = document.querySelector('.calendar-page').getBoundingClientRect().right;
+          const over = written.filter(({ box }) => box.right > edge + 2).map(({ text }) => text);
+          const clash = written.flatMap((a, i) => written.slice(i + 1).filter((b) => Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left) > 2
+            && Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top) > 8).map((b) => `${a.text} | ${b.text}`));
+          return [...over, ...clash];
+        });
+        assert.deepEqual(wrong, [], `${at} at ${width}`);
+      }
+    }
+  },
+
   async 'it fits every width, however large the amounts'() {
     const { page } = await open({
       '2026-12-01': [35000], '2026-12-02': [-124000], '2026-12-03': [123456789], '2026-12-04': [40],
@@ -344,28 +394,4 @@ const tests = {
   },
 };
 
-(async () => {
-  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
-  address = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch();
-  const words = process.argv.slice(2);
-  let failed = 0;
-  for (const [name, test] of Object.entries(tests)) {
-    if (!words.every((word) => name.includes(word))) continue;
-    complaints.length = 0;
-    try {
-      await test();
-      assert.deepEqual(complaints, []);
-      console.log(`ok    ${name}`);
-    } catch (error) {
-      failed++;
-      console.log(`FAIL  ${name}\n${error.stack}`);
-    }
-    await Promise.all(contexts.map((made) => made.close()));
-    contexts = [];
-  }
-  await browser.close();
-  server.close();
-  console.log(failed ? `${failed} failed` : 'all passed');
-  process.exitCode = failed ? 1 : 0;
-})();
+run(tests);

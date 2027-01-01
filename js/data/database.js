@@ -75,7 +75,10 @@ function readable(error) {
     return new DataError('full', 'There is no room left to save this. Free some space on this device or remove some images.',
       { cause: error });
   }
-  return error === null || error instanceof DOMException ? unavailable(error) : error;
+  if (error === null || error instanceof DOMException) return unavailable(error);
+  // A fault of ours. Its words mean nothing to whoever reads them on the page.
+  console.error('AEVUM: the records could not be used.', error);
+  return new DataError('unexpected', 'Something went wrong. Try again.', { cause: error });
 }
 
 // Without this the browser may clear the journal when the disk runs low.
@@ -93,6 +96,27 @@ export function ask(request) {
     request.onerror = (event) => {
       event.preventDefault();
       reject(request.error);
+    };
+  });
+}
+
+/** Every record of a store, one at a time, so that not all of them are in memory at once. visit() may not wait for anything. */
+export function each(store, visit) {
+  return new Promise((resolve, reject) => {
+    const request = store.openCursor();
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) {
+        resolve();
+        return;
+      }
+      try {
+        visit(cursor.value);
+        cursor.continue();
+      } catch (error) {
+        reject(error);
+      }
     };
   });
 }

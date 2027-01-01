@@ -2,8 +2,9 @@
 // Where it is known what both began from, mergeChanges() takes the changes of each. Where it is not,
 // nothing written is dropped: what only the older version says is added to the newer one.
 
-import { pageOf } from '../sections/journal/earlier.js';
-import { formatMoney } from '../data/money.js';
+import { pageOf } from './earlier.js';
+import { formatMoney } from './money.js';
+import { inOrder } from './schema.js';
 
 const LISTS = ['sessions', 'instruments', 'tags'];
 const TEXTS = ['notes', 'hypothetical', 'missed', 'violations'];
@@ -15,7 +16,7 @@ const joinText = (kept, other) => {
 };
 
 /** kept, with whatever only other says at its end. */
-export function joinPages(kept, other) {
+function joinPages(kept, other) {
   const lines = new Set(kept.flatMap(({ text }) => text?.split('\n').map((line) => line.trim()) ?? []));
   const pictures = new Set(kept.map(({ image }) => image));
   const extra = other.flatMap(({ text, image }) => {
@@ -70,8 +71,8 @@ const FIGURES = {
 };
 const MOST_PAIRS = 4000000; // lines of one times lines of the other; more would take too long to compare
 
-// The account gives the keys of a record back in another order.
-function same(a, b) {
+/** Whether two records say the same. The account gives the keys back in another order. */
+export function same(a, b) {
   if (a === b) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
   const keys = Object.keys(a);
@@ -147,7 +148,7 @@ const partsOf = (page) => page.flatMap(({ text, image }) => (image ? [{ key: `\0
   : text.split('\n').map((key, i) => ({ key, begins: !i }))));
 
 /** Two pages that both began as base. What either took away stays away, unless the other wrote on it. */
-export function mergePages(base, kept, other) {
+function mergePages(base, kept, other) {
   const page = [];
   for (const { key, image, begins } of mergeLines(...[base, kept, other].map(partsOf))) {
     const last = page.at(-1);
@@ -259,4 +260,4 @@ export function mergeChanges(base, mine, theirs, { pictures = [], gone = new Set
 /** As pageOf expects them. */
 export const ownImages = (images, journalId) => images
   .filter((image) => image.journalId === journalId && image.tradeId === null)
-  .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
+  .sort(inOrder);

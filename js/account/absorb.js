@@ -1,7 +1,7 @@
 // Two journals for one day, begun apart: one takes in the other, with its trades and images.
 
 import { ask } from '../data/database.js';
-import { mergeJournals, ownImages } from './merge.js';
+import { mergeJournals, ownImages } from '../data/merge.js';
 
 /**
  * store as in database.js; journals, trades and images are open. The winner is returned and still

@@ -12,7 +12,7 @@
   --settle: cubic-bezier(.22, .61, .36, 1);
 
   /* The area kept clear of artwork, in percent of the screen. main.js sets these
-     from js/layout.js; the values here are the same, for when it has not run.
+     from js/entrance/layout.js; the values here are the same, for when it has not run.
      --clear-w is the widest box that fits in the area while centred on screen. */
   --clear-y: 22;
   --clear-h: 42;

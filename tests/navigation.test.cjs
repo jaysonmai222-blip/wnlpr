@@ -1,41 +1,13 @@
 // Goes from the dashboard to every section and back in a real browser: node tests/navigation.test.cjs
 // Sections are stand-ins, so this tests the way there and nothing else.
-// Needs Playwright, as tests/entrance.test.cjs does; words after the name pick out tests.
 
 const assert = require('node:assert/strict');
-const { AsyncLocalStorage } = require('node:async_hooks');
 const fs = require('node:fs');
-const http = require('node:http');
-const os = require('node:os');
 const path = require('node:path');
-const { chromium } = require('playwright');
-
-const ROOT = path.join(__dirname, '..');
-const AT_ONCE = Math.max(1, Math.min(4, os.availableParallelism() - 1));
-const TYPES = {
-  '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2',
-};
-
-const server = http.createServer((request, response) => {
-  const name = new URL(request.url, 'http://x').pathname;
-  if (name === '/js/config.js') { // no accounts: everything stays in the browser
-    response.writeHead(200, { 'content-type': 'text/javascript' });
-    response.end("export const SUPABASE = { url: '', key: '' };");
-    return;
-  }
-  const file = path.join(ROOT, name === '/' ? 'index.html' : name);
-  fs.readFile(file, (error, body) => {
-    response.writeHead(error ? 404 : 200, { 'content-type': TYPES[path.extname(file)] ?? 'text/plain' });
-    response.end(error ? '' : body);
-  });
-});
+const { ROOT, at, newPage, script, expect, becomes, run } = require('./helpers/web.cjs');
 
 const SECTIONS = ['journal', 'calendar', 'expenses', 'refinement'];
 const SMALL = [640, 460];
-
-let browser;
-let address;
-const running = new AsyncLocalStorage();
 
 const section = (name) => `
   export function createSection({ body, go, detail }) {
@@ -69,19 +41,12 @@ const HANDLE = () => {
 };
 
 async function open({ size = SMALL, hash = '', sections = section, ...options } = {}) {
-  const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, ...options });
-  running.getStore().push(context);
-  const page = await context.newPage();
-  page.errors = [];
-  page.on('pageerror', (error) => page.errors.push(String(error)));
-  page.on('console', (message) => message.type() === 'error' && page.errors.push(message.text()));
+  const page = await newPage({ size, ...options });
   await page.addInitScript(HANDLE);
-  const script = (body) => (route) => (body === null
-    ? route.abort() : route.fulfill({ contentType: 'text/javascript', body }));
   for (const name of sections ? SECTIONS : []) {
     await page.route(new RegExp(`/js/sections/${name}\\.js`), script(sections(name)));
   }
-  await page.goto(address + hash);
+  await page.goto(at(hash));
   return page;
 }
 
@@ -109,8 +74,7 @@ async function onSection(page, name, detail = '') {
   await page.waitForFunction(([wanted, text]) => document.documentElement.dataset.screen === 'section'
     && document.querySelector('.stand-in')?.textContent === text
     && document.title.toLowerCase().startsWith(wanted), [name, `${name}:${detail}`], { timeout: 40000 });
-  await page.waitForTimeout(450);
-  const state = await page.evaluate(() => ({
+  await becomes(() => page.evaluate(() => ({
     left: document.querySelectorAll('.is-chosen, .is-arriving').length,
     moving: [document.querySelector('.dashboard-sheet'), document.getElementById('shell')]
       .filter((el) => getComputedStyle(el).transform !== 'none').length,
@@ -119,8 +83,7 @@ async function onSection(page, name, detail = '') {
     inert: [document.getElementById('dashboard').inert, document.getElementById('shell').inert],
     focus: document.getElementById('shell').contains(document.activeElement),
     open: window.open_,
-  }));
-  assert.deepEqual(state, {
+  })), {
     left: 0, moving: 0, current: name[0].toUpperCase() + name.slice(1), shown: 1, inert: [true, false], focus: true, open: 1,
   });
 }
@@ -299,6 +262,7 @@ const tests = {
   },
 
   async 'if the zoom breaks, the section still comes'() {
+    expect(/the way to the page/);
     const page = await open();
     await toDashboard(page);
     await page.evaluate(() => {
@@ -314,10 +278,10 @@ const tests = {
   },
 
   async 'a missing section says so, and lets one try again'() {
+    expect(/journal\.js|a section could not be fetched|The page did not arrive/);
     let broken = true;
     const page = await open({ hash: '#journal', sections: null });
-    await page.route(/\/js\/sections\/journal\.js/, (route) => (broken
-      ? route.abort() : route.fulfill({ contentType: 'text/javascript', body: section('journal') })));
+    await page.route(/\/js\/sections\/journal\.js/, (route) => script(broken ? null : section('journal'))(route));
     await page.reload();
     await page.getByRole('alert').waitFor();
     broken = false;
@@ -346,7 +310,7 @@ const tests = {
     const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     const [, names] = /\^#\(([a-z|]+)\)/.exec(html);
     const page = await open();
-    const known = await page.evaluate(async () => Object.keys((await import('/js/router.js')).TITLES));
+    const known = await page.evaluate(async () => Object.keys((await import('/js/app/router.js')).TITLES));
     assert.deepEqual(names.split('|').sort(), known.sort());
   },
 
@@ -372,39 +336,72 @@ const tests = {
     }
   },
 
+  async 'Back and Forward find a page where it was left, with the focus; a link begins at the top'() {
+    // Tall, and filled only a while after it was built.
+    const tall = (name) => `export function createSection({ body, go, detail, origin, goBack }) {
+      window.go = go; window.goBack = goBack; window.origin = origin;
+      const title = document.createElement('h1');
+      title.className = 'stand-in';
+      title.textContent = '${name}:' + detail;
+      body.append(title);
+      setTimeout(() => {
+        const day = document.createElement('button');
+        day.dataset.date = '2026-12-10';
+        day.style.cssText = 'display:block;margin:1500px 0';
+        day.onclick = () => go('journal', '2026-12-10');
+        body.append(day);
+      }, 250);
+      return { update(next) { title.textContent = '${name}:' + next; }, destroy() {} };
+    }`;
+    const page = await open({ hash: '#calendar', sections: tall, reducedMotion: 'reduce' });
+    const top = () => page.evaluate(() => document.querySelector('.shell-sheet').scrollTop);
+    const shown = (text) => page.waitForFunction((wanted) => document.querySelector('.stand-in')?.textContent === wanted, text);
+    const at = async (wanted) => {
+      await page.waitForFunction((y) => Math.abs(document.querySelector('.shell-sheet').scrollTop - y) < 2, wanted);
+      await page.waitForTimeout(600);
+      assert.ok(Math.abs(await top() - wanted) < 2);
+    };
+    const onDay = () => page.waitForFunction(() => document.activeElement.dataset.date === '2026-12-10');
+    await shown('calendar:');
+    await page.locator('[data-date]').scrollIntoViewIfNeeded();
+    const place = await top();
+    assert.ok(place > 300);
+    await page.click('[data-date]');
+    await shown('journal:2026-12-10');
+    await page.waitForTimeout(700);
+    assert.equal(await top(), 0);
+    assert.deepEqual(await page.evaluate(() => window.origin()), { section: 'calendar', detail: '' });
+    await page.evaluate(() => { document.querySelector('.shell-sheet').scrollTop = 200; });
+    await page.goBack();
+    await shown('calendar:');
+    await at(place);
+    await onDay();
+    await page.goForward();
+    await shown('journal:2026-12-10');
+    await at(200);
+    await page.evaluate(() => window.goBack());
+    await shown('calendar:');
+    await at(place);
+    await onDay();
+    // Through the dashboard too, which is nowhere to go back to by a link.
+    await page.evaluate(() => window.go('dashboard'));
+    await onDashboard(page);
+    await page.goBack();
+    await shown('calendar:');
+    await at(place);
+    // A link is a new visit, and a visitor who scrolls meanwhile is left alone.
+    await page.evaluate(() => window.go('journal'));
+    await shown('journal:');
+    await page.waitForTimeout(700);
+    assert.equal(await top(), 0);
+    await page.goBack();
+    await shown('calendar:');
+    await page.mouse.move(300, 300);
+    await page.mouse.wheel(0, 40);
+    await page.waitForTimeout(1200);
+    assert.ok(await top() < 100, `${await top()}`);
+    assert.deepEqual(page.errors, []);
+  },
 };
 
-(async () => {
-  // Words after the file name pick out the tests that contain all of them.
-  const words = process.argv.slice(2).join(' ').toLowerCase().split(/\s+/);
-  const queue = Object.entries(tests)
-    .filter(([name]) => words.every((word) => name.toLowerCase().includes(word)));
-  if (!queue.length) {
-    console.log('no test has that in its name');
-    process.exitCode = 1;
-    return;
-  }
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  address = `http://127.0.0.1:${server.address().port}/`;
-  browser = await chromium.launch();
-  let failed = 0;
-  await Promise.all(Array.from({ length: AT_ONCE }, async () => {
-    while (queue.length) {
-      const [name, run] = queue.shift();
-      const start = Date.now();
-      const contexts = [];
-      try {
-        await running.run(contexts, run);
-        console.log(`ok    ${name} (${((Date.now() - start) / 1000).toFixed(1)} s)`);
-      } catch (error) {
-        failed++;
-        console.log(`FAIL  ${name}\n      ${error.stack.split('\n').slice(0, 14).join('\n      ')}`);
-      }
-      await Promise.all(contexts.map((context) => context.close()));
-    }
-  }));
-  await browser.close();
-  server.close();
-  console.log(failed ? `${failed} failed` : 'all passed');
-  process.exitCode = failed ? 1 : 0;
-})();
+run(tests);

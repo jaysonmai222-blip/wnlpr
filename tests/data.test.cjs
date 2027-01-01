@@ -1,37 +1,10 @@
 // The records and the rules, in a real browser's IndexedDB: node tests/data.test.cjs
-// Needs Playwright, which only the tests use.
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const http = require('node:http');
-const path = require('node:path');
-const { chromium } = require('playwright');
-
-const ROOT = path.join(__dirname, '..');
-const server = http.createServer((request, response) => {
-  const name = new URL(request.url, 'http://x').pathname;
-  if (name === '/js/config.js') { // no accounts: everything stays in the browser
-    response.writeHead(200, { 'content-type': 'text/javascript' });
-    response.end("export const SUPABASE = { url: '', key: '' };");
-    return;
-  }
-  if (name === '/blank') {
-    response.writeHead(200, { 'content-type': 'text/html' });
-    response.end('<!doctype html><title>blank</title>');
-    return;
-  }
-  fs.readFile(path.join(ROOT, name), (error, body) => {
-    response.writeHead(error ? 404 : 200, { 'content-type': 'text/javascript' });
-    response.end(error ? '' : body);
-  });
-});
-
-let browser;
-let address;
-let contexts = [];
+const { at, newContext: context, newPage, run } = require('./helpers/web.cjs');
 
 async function visit(page) {
-  await page.goto(`${address}/blank`);
+  await page.goto(at('blank'));
   await page.evaluate(async () => {
     const [store, results, money, dates] = await Promise.all(
       ['store', 'results', 'money', 'dates'].map((name) => import(`/js/data/${name}.js`)),
@@ -55,12 +28,7 @@ async function visit(page) {
   return page;
 }
 
-async function context(options) {
-  const made = await browser.newContext(options);
-  contexts.push(made);
-  return made;
-}
-const open = async (options) => visit(await (await context(options)).newPage());
+const open = async (options) => visit(await newPage(options));
 
 const tests = {
   async 'a day is what its trades or its own figure say'() {
@@ -535,24 +503,4 @@ const tests = {
   },
 };
 
-(async () => {
-  await new Promise((resolve) => { server.listen(0, 'localhost', resolve); });
-  address = `http://localhost:${server.address().port}`;
-  browser = await chromium.launch();
-  let failed = 0;
-  for (const [name, test] of Object.entries(tests)) {
-    try {
-      const note = await test();
-      console.log(`ok    ${name}${note ? ` (${note})` : ''}`);
-    } catch (error) {
-      failed += 1;
-      console.log(`FAIL  ${name}\n${error.stack}`);
-    }
-    await Promise.all(contexts.map((made) => made.close()));
-    contexts = [];
-  }
-  await browser.close();
-  server.close();
-  console.log(failed ? `${failed} failed` : 'All passed');
-  process.exitCode = failed ? 1 : 0;
-})();
+run(tests);

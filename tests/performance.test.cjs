@@ -1,51 +1,17 @@
 // Trading performance on the Expenses page in a real browser: node tests/performance.test.cjs
-// Needs Playwright, which only the tests use; words after the name pick out tests.
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const http = require('node:http');
-const path = require('node:path');
-const { chromium } = require('playwright');
-
-const ROOT = path.join(__dirname, '..');
-const TYPES = {
-  '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2',
-};
-const server = http.createServer((request, response) => {
-  const name = new URL(request.url, 'http://x').pathname;
-  if (name === '/js/config.js') { // no accounts: everything stays in the browser
-    response.writeHead(200, { 'content-type': 'text/javascript' });
-    response.end("export const SUPABASE = { url: '', key: '' };");
-    return;
-  }
-  const file = path.join(ROOT, name === '/' ? 'index.html' : name);
-  fs.readFile(file, (error, body) => {
-    response.writeHead(error ? 404 : 200, { 'content-type': TYPES[path.extname(file)] ?? 'text/plain' });
-    response.end(error ? '' : body);
-  });
-});
-
-let browser;
-let address;
-let contexts = [];
-let errors = [];
+const { at, newContext, run } = require('./helpers/web.cjs');
 
 const NOW = new Date('2026-12-31T12:00:00');
 
-async function open({ size = [1440, 900], now = NOW, ...options } = {}) {
-  const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, reducedMotion: 'reduce', ...options });
-  contexts.push(context);
-  return visit(context, now);
-}
+const open = async ({ now = NOW, ...options } = {}) => (
+  visit(await newContext({ now: null, reducedMotion: 'reduce', ...options }), now));
 
 async function visit(context, now = NOW) {
   const page = await context.newPage();
-  page.setDefaultTimeout(10000);
   await page.clock.setFixedTime(now);
-  page.on('pageerror', (error) => errors.push(String(error)));
-  page.on('console', (message) => message.type() === 'error'
-    && !message.location().url.endsWith('/favicon.ico') && errors.push(`${message.text()} ${message.location().url}`));
-  await page.goto(`${address}#expenses`);
+  await page.goto(at('#expenses'));
   await page.waitForSelector('.expenses-account:not([hidden])');
   return page;
 }
@@ -353,28 +319,4 @@ const tests = {
   },
 };
 
-(async () => {
-  await new Promise((resolve) => { server.listen(0, 'localhost', resolve); });
-  address = `http://localhost:${server.address().port}/`;
-  browser = await chromium.launch();
-  const wanted = process.argv.slice(2);
-  let failed = 0;
-  for (const [name, test] of Object.entries(tests)) {
-    if (wanted.length && !wanted.some((word) => name.includes(word))) continue;
-    errors = [];
-    try {
-      const note = await test();
-      assert.deepEqual(errors, [], 'errors in the console');
-      console.log(`ok    ${name}${note ? ` (${note})` : ''}`);
-    } catch (error) {
-      failed += 1;
-      console.log(`FAIL  ${name}\n${error.stack}`);
-    }
-    await Promise.all(contexts.map((made) => made.close()));
-    contexts = [];
-  }
-  await browser.close();
-  server.close();
-  console.log(failed ? `${failed} failed` : 'All passed');
-  process.exitCode = failed ? 1 : 0;
-})();
+run(tests);

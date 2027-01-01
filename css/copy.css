@@ -1,0 +1,12 @@
+/* A copy of everything, in the account's sheet: js/account/copy.js. */
+
+.copy { display: grid; gap: .5rem; padding-top: 1.25rem; border-top: 1px solid var(--line-soft); }
+.copy > .ui-hint { margin: 0; }
+.copy-actions { display: flex; flex-wrap: wrap; gap: 0 1.75rem; }
+.copy .ui-button.is-quiet { padding-inline: 0; }
+.copy .ui-button[aria-disabled] { opacity: .45; cursor: default; }
+.copy-state { display: grid; gap: .6rem; overflow-wrap: anywhere; }
+.copy-state:empty { display: none; }
+.copy-state > .ui-text { font-size: .9375rem; }
+.copy-choice { margin-top: .5rem; }
+.copy-choice[hidden] { display: none; }

@@ -2,7 +2,7 @@
 // waits as light chips to press; anything else is typed.
 
 import { tagKey } from '../../data/schema.js';
-import { el, field, input, useStyles } from '../../ui.js';
+import { el, field, input, useStyles } from '../../app/ui.js';
 
 useStyles('trades');
 

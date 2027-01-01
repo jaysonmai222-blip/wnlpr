@@ -2,7 +2,7 @@
 // and forgets everything once a page is drawn anew. Each step is the whole page as text, which is small
 // beside one image; the images themselves stay in the store.
 
-import { weave } from '../../account/merge.js';
+import { weave } from '../../data/merge.js';
 import { follow, pad } from './lines.js';
 
 const PAUSE = 1000; // ms; writing on after a longer one is a step of its own

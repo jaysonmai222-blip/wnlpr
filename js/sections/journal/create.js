@@ -2,7 +2,7 @@
 
 import { formatDate, today } from '../../data/dates.js';
 import { journals } from '../../data/store.js';
-import { button, el, field, input, openDialog } from '../../ui.js';
+import { button, el, field, input, openDialog } from '../../app/ui.js';
 import { isPlausible } from './wording.js';
 
 export function openCreate({ open }) {

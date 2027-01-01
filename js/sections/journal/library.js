@@ -4,10 +4,11 @@
 import { arrival, arrivalWords, onArrival } from '../../data/arrival.js';
 import { formatMoney } from '../../data/money.js';
 import { summarise } from '../../data/results.js';
-import { ARROW, drawing } from '../../marks.js';
-import { addressOf } from '../../router.js';
-import { button, el, errorState, notify } from '../../ui.js';
+import { ARROW, drawing } from '../../app/marks.js';
+import { addressOf, parseAddress } from '../../app/router.js';
+import { button, el, errorState, notify, setText } from '../../app/ui.js';
 import { openCreate } from './create.js';
+import { createSearch, readingOf } from './search.js';
 import { STATUS, count, dateParts, withoutPnl } from './wording.js';
 
 const PAUSE = 80; // ms; one save often brings several changes
@@ -16,12 +17,24 @@ const PAUSE = 80; // ms; one save often brings several changes
 const PLUS = 'M.4 19.4C9 18.5 25 18.9 39.6 19.5 39.9 20 39.7 20.5 39.3 20.8 25 21.4 10 21.7.6 21.3.1 20.7 0 20 .4 19.4Z'
   + 'M19.2.6C19.9.1 20.9.2 21.4.8 21.7 12 21.3 26 20.7 39.4 20.3 39.8 19.8 39.8 19.5 39.3 18.8 27 18.6 12 19.2.6Z';
 
+/** The line where something was found, and what stands for it when it is read aloud. */
+function foundIn({ label, parts }) {
+  return [label && el('span', { class: 'journal-found-label' }, `${label}: `), ...parts.map(({ text, hit }) => (hit ? el('mark', {}, text) : text))].filter(Boolean);
+}
+const saidOf = ({ label, parts }) => `found in ${label ? `${label}: ` : ''}${parts.map(({ text }) => text).join('')}`;
+
 // What a backtest's card shows: the first of its images, and how its page begins.
 function createSight(images) {
   const picture = el('img', { class: 'journal-card-image', alt: '', hidden: true, draggable: false });
   const words = el('span', { class: 'journal-card-words' });
   let shown = null; // the image's id
   let url = '';
+  let text = '';
+  let found = null; // stands in place of the beginning
+  function put() {
+    words.replaceChildren(...(found ? foundIn(found) : [text.slice(0, 400) || 'Nothing written yet']));
+    words.classList.toggle('is-blank', !text && !found);
+  }
   const free = () => { if (url) URL.revokeObjectURL(url); url = ''; };
   // Read only once it is about to be seen, since there may be hundreds.
   const seen = new IntersectionObserver(async ([{ isIntersecting }]) => {
@@ -40,15 +53,18 @@ function createSight(images) {
     nodes: [picture, words],
     /** again: an image may have arrived since. */
     show({ page }, again) {
-      const text = (page ?? []).map((part) => part.text ?? '').join('\n').trim().replace(/\s*\n\s*/g, '\n');
-      words.textContent = text.slice(0, 400) || 'Nothing written yet';
-      words.classList.toggle('is-blank', !text);
       const next = page?.find(({ image }) => image)?.image ?? null;
+      text = (page ?? []).map((part) => part.text ?? '').join('\n').trim().replace(/\s*\n\s*/g, '\n');
+      put();
       if (next === shown && !(again && picture.hidden)) return;
       seen.disconnect();
       shown = next;
       picture.hidden = true;
       if (next) seen.observe(words);
+    },
+    find(line) {
+      found = line;
+      put();
     },
     destroy() {
       seen.disconnect();
@@ -63,11 +79,15 @@ function createCard({ id }, open, { keyOf, oneADay, images }) {
   const part = (name) => el('span', { class: `journal-card-${name}` });
   const [weekday, day, month, status, pnl, trades, note] = ['weekday', 'day', 'month', 'status', 'pnl', 'trades', 'note']
     .map((name) => part(name));
+  const found = sight ? null : part('found');
   let shown = null;
   let last = '';
+  let name = '';
+  let foundNow = '';
   const card = el('button', { type: 'button', class: 'journal-card', dataset: { id }, 'data-browse': true, onclick: () => open(keyOf(shown)) },
     sight ? el('span', { class: 'journal-card-sight' }, weekday, sight.nodes)
       : el('span', { class: 'journal-card-date' }, weekday, day, month),
+    found,
     el('span', { class: 'journal-card-result' }, status, pnl, trades, note));
 
   return {
@@ -88,24 +108,36 @@ function createCard({ id }, open, { keyOf, oneADay, images }) {
       last = now;
       const money = formatMoney(result.pnlCents, { sign: true });
       card.dataset.status = isWhole ? result.status : 'unrecorded';
-      let name = `Backtest ${number}`;
+      let called = `Backtest ${number}`;
       if (sight) {
-        weekday.textContent = name;
+        weekday.textContent = called;
       } else {
         const parts = dateParts(date);
         weekday.textContent = parts.weekday;
         day.textContent = parts.day;
         month.textContent = `${parts.month} ${parts.year}`;
-        name = `${parts.weekday}, ${parts.month} ${parts.day}, ${parts.year}`;
+        called = `${parts.weekday}, ${parts.month} ${parts.day}, ${parts.year}`;
       }
       status.textContent = isWhole ? STATUS[result.status] : '';
       pnl.textContent = isWhole ? money || '–' : '';
+      pnl.style.setProperty('--letters', pnl.textContent.length || 1);
       trades.textContent = isWhole ? count(result.tradeCount, 'trade') : '';
       note.textContent = isWhole ? withoutPnl(result) : '';
-      card.setAttribute('aria-label', [
-        name,
+      name = [
+        called,
         ...(isWhole ? [STATUS[result.status], money || 'P&L not recorded', trades.textContent, note.textContent] : ['the result is not here yet']),
-      ].filter(Boolean).join(', '));
+      ].filter(Boolean).join(', ');
+      card.setAttribute('aria-label', name);
+      foundNow = '';
+    },
+    /** line: see found() in search.js, or null. After show(). */
+    find(line) {
+      const now = JSON.stringify(line);
+      if (now === foundNow) return;
+      foundNow = now;
+      if (sight) sight.find(line);
+      else found.replaceChildren(...(line ? foundIn(line) : []));
+      card.setAttribute('aria-label', line ? `${name}, ${saidOf(line)}` : name);
     },
   };
 }
@@ -114,6 +146,10 @@ function createCard({ id }, open, { keyOf, oneADay, images }) {
 export function createLibrary({ book, open, go }) {
   const { journals, subscribe, keyOf, oneADay, beside, words } = book;
   const cards = new Map(); // id -> card
+  let all = null; // the days as they were last read
+  let standing = null; // what arrival() said then
+  let readings = null; // journal -> what it says, when they were read whole: only for a search
+  let isOld = false; // something has changed since
   let timer = 0;
   let turn = 0;
   let gone = false;
@@ -149,7 +185,20 @@ export function createLibrary({ book, open, go }) {
     fetching = false;
   }
 
-  const total = el('span');
+  const search = createSearch({
+    words,
+    isWall: () => {
+      const { section, detail } = parseAddress(location.hash);
+      return section === book.section && !book.isKey(detail);
+    },
+    onchange: () => {
+      if (search.isWanted && !readings) refresh();
+      else if (all) show();
+    },
+  });
+  const nothing = el('div', { class: 'journal-nothing' });
+
+  const total = el('span', { role: 'status' });
   const realized = el('span', { class: 'journal-total-figure' });
   const totals = el('p', { class: 'journal-totals' }, total, realized);
   const send = oneADay ? null : button('Export', exportAll, { class: 'ui-button is-line journal-send', hidden: true });
@@ -158,7 +207,8 @@ export function createLibrary({ book, open, go }) {
     el('span', { class: 'journal-add-label' }, words.add));
   const empty = el('li', { class: 'journal-empty' },
     el('p', { class: 'ui-text' }, words.empty));
-  const grid = el('ul', { class: 'journal-grid', role: 'list' }, el('li', { class: 'journal-cell' }, add));
+  const first = el('li', { class: 'journal-cell' }, add);
+  const grid = el('ul', { class: 'journal-grid', role: 'list' }, first);
   const trouble = el('div');
   const coming = el('p', { class: 'ui-text journal-coming', role: 'status', hidden: true });
   // In the corner of the screen, wherever on the wall one is. A real link, as in the header.
@@ -172,19 +222,37 @@ export function createLibrary({ book, open, go }) {
   }, beside.label, drawing('journal-arrow', 'path', { d: ARROW }, '0 0 48 14'));
   const node = el('div', { class: 'journal-library' },
     el('header', { class: 'journal-head' }, el('h1', { class: 'journal-title' }, words.title), totals, send),
-    trouble, coming, grid, corner);
+    trouble, coming, search.node, nothing, grid, corner);
   node.hidden = true; // until the first reading, so that the empty page is never shown by mistake
 
-  /** state: see arrival(). Until it is null, this is only a part. */
-  function show(list, state) {
-    const { pnlCents } = summarise(list);
-    total.textContent = count(list.length, ...words.counted) + (state ? ' so far' : '');
-    realized.hidden = Boolean(state);
-    realized.textContent = pnlCents === null ? words.noResults : `${formatMoney(pnlCents, { sign: true })} ${words.total}`;
-    const said = state ? arrivalWords(state, words.whole) : '';
-    if (coming.textContent !== said) coming.textContent = said; // read aloud only when it is news
+  // A card that leads away: what is asked for is noted first, so that Back finds it.
+  function leave(key) {
+    search.note();
+    open(key);
+  }
+
+  /** Puts up what was last read, or what of it is looked for. */
+  function show() {
+    const [list, state] = [all, standing]; // state: see arrival(). Until it is null, this is only a part
+    const isSearched = search.isActive && list.length > 0;
+    const kept = isSearched ? list.filter((journal) => search.accepts(readings.get(journal))) : list;
+    const { pnlCents } = summarise(kept);
+    const figure = pnlCents === null ? words.noResults : `${formatMoney(pnlCents, { sign: true })} ${words.total}`;
+    setText(total, `${isSearched ? `${kept.length.toLocaleString('en-US')} of ` : ''}${count(list.length, ...words.counted)}${state ? ' so far' : ''}`);
+    realized.hidden = Boolean(state) || (isSearched && !kept.length);
+    realized.textContent = isSearched ? `${figure} ${words.shown}` : figure; // never to be taken for the whole book's
+    setText(coming, state ? arrivalWords(state, words.whole) : '');
     coming.hidden = !state;
     totals.hidden = Boolean(state) && !list.length;
+    search.node.hidden = !list.length;
+    first.hidden = isSearched;
+    grid.hidden = isSearched && !kept.length;
+    if (!grid.hidden) nothing.replaceChildren();
+    else if (!nothing.hasChildNodes()) {
+      nothing.append(el('p', { class: 'ui-text' }, 'Nothing found.'),
+        button('Clear the search', () => search.clear(), { 'data-browse': true }));
+    }
+    if (grid.hidden) setText(nothing.firstChild, state ? 'Nothing found in what is here so far.' : 'Nothing found.');
 
     const present = new Set(list.map(({ id }) => id));
     for (const [id, old] of cards) {
@@ -193,15 +261,18 @@ export function createLibrary({ book, open, go }) {
       old.node.remove();
       cards.delete(id);
     }
-    if (send) send.hidden = !list.length || Boolean(state);
+    if (send) send.hidden = !list.length || Boolean(state) || isSearched; // it takes all of them
     if (list.length || state) empty.remove();
     else grid.append(empty);
     // Walks along the wall and moves only what is out of place.
     let place = grid.children[1] ?? null;
+    const isKept = new Set(kept);
     for (const [i, journal] of list.entries()) {
       let card = cards.get(journal.id);
-      if (!card) cards.set(journal.id, card = createCard(journal, open, book));
+      if (!card) cards.set(journal.id, card = createCard(journal, leave, book));
       card.show(journal, list.length - i, !state);
+      card.node.hidden = !isKept.has(journal);
+      if (!card.node.hidden) card.find(isSearched ? search.found(readings.get(journal)) : null);
       if (card.node === place) place = place.nextElementSibling;
       else grid.insertBefore(card.node, place);
     }
@@ -210,35 +281,70 @@ export function createLibrary({ book, open, go }) {
   async function refresh() {
     clearTimeout(timer);
     timer = 0;
+    isOld = false;
     const mine = ++turn;
     try {
       const state = await arrival(); // first, so that a list read after the last portion is never called a part of it
-      const list = await journals.list();
+      const whole = search.isWanted;
+      const list = await journals.list({ trades: whole });
       if (mine !== turn || gone) return;
-      show(list, state);
+      if (search.isWanted && !whole) { // asked for in the meantime
+        await refresh();
+        return;
+      }
+      [all, standing] = [list, state];
+      readings = whole ? new Map(list.map((journal) => [journal, readingOf(journal)])) : null;
+      if (whole) search.offer(readings.values());
+      show();
       trouble.replaceChildren();
-      grid.hidden = false;
     } catch (error) {
       if (mine !== turn || gone) return;
-      grid.hidden = totals.hidden = coming.hidden = true;
+      isOld = true;
+      grid.hidden = totals.hidden = coming.hidden = search.node.hidden = true;
+      nothing.replaceChildren();
       trouble.replaceChildren(errorState(error, refresh));
     }
   }
 
+  // Behind an open day nothing is read, however much is written there: settle() does it, once.
+  function plan() {
+    isOld = true;
+    timer ||= setTimeout(() => {
+      timer = 0;
+      if (!node.hidden) refresh();
+    }, PAUSE);
+  }
+
   const stop = subscribe(({ store }) => {
     if (store === 'images' && oneADay) return; // no card of the Journal shows one
-    timer ||= setTimeout(refresh, PAUSE);
+    plan();
   });
-  const stopArrival = onArrival(() => { timer ||= setTimeout(refresh, PAUSE); });
+  const stopArrival = onArrival(plan);
+
+  // Back from one wall to another, with no day between them.
+  function onpopstate() {
+    if (!node.hidden && search.recall()) update();
+  }
+  function update() {
+    return isOld || !all || (search.isWanted && !readings) ? refresh() : show();
+  }
+  addEventListener('popstate', onpopstate);
+  search.recall();
 
   return {
     node,
     ready: refresh(),
-    /** Anything still on its way is read now rather than a moment after the page is seen. */
-    settle: () => (timer ? refresh() : undefined),
+    /** Before the wall is seen: takes up what is asked for here, and reads what has changed meanwhile. */
+    async settle() {
+      const isOther = search.recall();
+      if (isOther || isOld) await update();
+      if (isOld) plan(); // once more, when it is seen
+    },
     focus(key) {
       const card = [...cards.values()].find((each) => each.key === key);
-      (card?.card ?? add).focus({ preventScroll: true });
+      if (card && !card.node.hidden) card.card.focus({ preventScroll: true });
+      else if (search.isActive) search.focus();
+      else add.focus({ preventScroll: true });
     },
     destroy() {
       gone = true;
@@ -246,6 +352,8 @@ export function createLibrary({ book, open, go }) {
       for (const card of cards.values()) card.destroy();
       stop();
       stopArrival();
+      removeEventListener('popstate', onpopstate);
+      search.destroy();
     },
   };
 }

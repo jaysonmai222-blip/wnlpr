@@ -11,8 +11,8 @@
 .calendar-title {
   margin: 0;
   font: inherit;
-  font-size: clamp(1.375rem, calc(1rem + 1vw), 1.9375rem);
-  line-height: 44px;
+  font-size: var(--title);
+  line-height: max(44px, 1.35em);
   letter-spacing: .17em;
 }
 
@@ -70,7 +70,7 @@
 .calendar-figure:first-child { padding-left: 0; border-left: 0; }
 .calendar-figure:last-child { padding-right: 0; }
 
-.calendar-term { color: var(--ink-soft); font-size: .8125rem; line-height: 1.4; letter-spacing: .03em; white-space: nowrap; }
+.calendar-term { color: var(--ink-soft); font-size: .8125rem; line-height: 1.4; letter-spacing: .03em; overflow-wrap: normal; }
 .calendar-value { margin: .1rem 0 0; font-size: 1.375rem; line-height: 1.35; white-space: nowrap; }
 .calendar-figure.is-pnl > .calendar-value { font-size: 1.625rem; line-height: 1.15; }
 .calendar-value[data-tone="gain"] { color: var(--gain); }
@@ -100,7 +100,7 @@
 
 .calendar-day,
 .calendar-outside { font: inherit; font-size: .9375rem; line-height: 1.4; }
-.calendar-grid .calendar-outside { padding: .45rem .7rem; color: rgb(22 19 15 / .34); }
+.calendar-grid .calendar-outside { padding: .45rem .7rem; color: rgb(22 19 15 / .34); white-space: nowrap; }
 
 .calendar-day {
   position: relative;
@@ -224,27 +224,21 @@
 .calendar-subtitle { margin: 0 0 1rem; font: inherit; font-size: 1.25rem; letter-spacing: .04em; }
 .calendar-range { display: grid; grid-template-columns: 12rem 12rem 1fr; gap: 1rem 1.25rem; margin-bottom: 1.6rem; }
 .calendar-choices { display: flex; flex-wrap: wrap; align-self: start; gap: 0 1.25rem; padding-top: 1.5rem; }
-.calendar-choices > .ui-button { color: var(--ink-soft); }
-.calendar-choices > [aria-pressed="true"] {
-  color: var(--ink);
-  text-decoration: underline;
-  text-decoration-color: var(--crimson-deep);
-  text-decoration-thickness: 1px;
-  text-underline-offset: .5em;
-}
 .calendar-period .calendar-figure { flex: 0 1 auto; padding-inline: clamp(18px, 3cqi, 40px); }
 .calendar-period .calendar-figure:first-child { padding-left: 0; }
 
 /* ---------- Narrower ---------- */
 
-@container (max-width: 1000px) {
+/* In rem, so that larger text is given the room of a narrower page. */
+
+@container (max-width: 62.5rem) {
   .is-long .calendar-full { display: none; }
   .is-long .calendar-short { display: inline; }
 }
 .is-long > .calendar-result { font-size: .9375rem; }
 
 /* Two lines of figures instead of one, and three on a phone. */
-@container (max-width: 900px) {
+@container (max-width: 56.25rem) {
   .calendar-overview > .calendar-figures {
     display: grid;
     grid-template-columns: repeat(12, 1fr);
@@ -255,14 +249,14 @@
   .calendar-overview .is-trades { padding-left: 0; border-left: 0; }
 }
 
-@container (max-width: 760px) {
+@container (max-width: 47.5rem) {
   .calendar-day .calendar-full { display: none; }
   .calendar-short, .is-long .calendar-short { display: inline; }
   .calendar-range { grid-template-columns: 1fr 1fr; }
   .calendar-choices { grid-column: 1 / -1; justify-content: space-between; padding-top: 0; }
 }
 
-@container (max-width: 640px) {
+@container (max-width: 40rem) {
   /* The month below the title, across the whole width. */
   .calendar-head { position: static; display: grid; grid-template-columns: 44px 1fr 44px; }
   .calendar-month { grid-area: 1 / 2; min-width: 0; }
@@ -272,8 +266,8 @@
   .calendar-today { position: absolute; top: 0; right: 0; margin: 0; }
 }
 
-@container (max-width: 520px) {
-  .calendar-grid { --cell: 60px; }
+@container (max-width: 32.5rem) {
+  .calendar-grid { --cell: 3.75rem; }
   .calendar-grid th { padding-left: 0; font-size: .75rem; letter-spacing: 0; text-align: center; }
   .calendar-day, .calendar-grid .calendar-outside { padding: .35rem .3rem; font-size: .875rem; }
   .calendar-day { padding-inline: 0; align-items: center; }
@@ -292,9 +286,25 @@
   .calendar-choices > .ui-button { padding: 0; font-size: .8125rem; letter-spacing: 0; }
 }
 
-@container (max-width: 330px) {
+@container (max-width: 20.625rem) {
   .calendar-range { grid-template-columns: 1fr; } /* a whole date needs the width */
   .calendar-term { font-size: .75rem; letter-spacing: 0; }
+}
+
+/* Text twice as large on a phone: figures one or two in a line, and the seven days as large as they fit. */
+@container (max-width: 15rem) {
+  .calendar-title { font-size: min(1.375rem, 11cqi); }
+  .calendar-month { font-size: min(1.25rem, 9cqi); }
+  .calendar-today { position: static; grid-area: 2 / 1 / auto / -1; justify-self: start; padding: 0; }
+  .calendar-today.is-here { display: none; }
+  .calendar-content .calendar-figure { grid-column: span 6; }
+  .calendar-content :is(.is-pnl, .is-rate) { grid-column: 1 / -1; }
+  .calendar-content .calendar-figures :is(.is-trades, .is-losing) { padding-left: 0; border-left: 0; }
+  .calendar-content .calendar-figures .is-winning { padding-left: 12px; border-left: 1px solid var(--line-soft); }
+  .calendar-content .calendar-figure > .calendar-value { font-size: min(1.625rem, 10cqi); white-space: normal; }
+  .calendar-grid th { font-size: min(.75rem, 5cqi); }
+  .calendar-day, .calendar-grid .calendar-outside { font-size: min(.875rem, 6cqi); }
+  .calendar-count { font-size: min(.6875rem, 4cqi); }
 }
 
 @media (forced-colors: active) {

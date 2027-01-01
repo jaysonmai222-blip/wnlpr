@@ -1,22 +1,25 @@
 // One day in full: a page to write on while trading, and under it the result, for when the day is
 // done. Everything is optional and stores itself; nothing here has a Save button.
 
+import { mergeJournals } from '../../data/merge.js';
 import { formatDate } from '../../data/dates.js';
+import { draftsOf } from '../../data/drafts.js';
 import { editMoney, formatMoney, parseMoney } from '../../data/money.js';
 import { arrival } from '../../data/arrival.js';
 import { dayResult } from '../../data/results.js';
+import { JOURNAL, clean } from '../../data/schema.js';
 import { isVisitor } from '../../data/whose.js';
-import { ARROW, drawing } from '../../marks.js';
-import { button, confirm, el, field, input, notify, textarea } from '../../ui.js';
+import { ARROW, drawing } from '../../app/marks.js';
+import { button, confirm, el, field, input, notify, openDialog, textarea } from '../../app/ui.js';
 import { createAutosave } from './autosave.js';
 import { meansWords, readData, sayLeftOut } from './clipboard.js';
 import { createListField } from './listfield.js';
+import { toBlocks, toLines } from './lines.js';
 import { createPage } from './page.js';
 import { createTagPicker } from './tags.js';
-import { createTrades } from './trades.js';
+import { SESSIONS, createTrades } from './trades.js';
 import { STATUS, count, dateParts, isPlausible, withoutPnl } from './wording.js';
 
-const SESSIONS = ['Asia', 'London', 'New York AM', 'New York PM'];
 const INSTRUMENTS = ['NQ', 'MNQ', 'ES', 'MES', 'YM', 'GC', 'CL', 'EURUSD'];
 
 const SHOWN = 1800; // ms that "Saved" stays before it fades
@@ -55,8 +58,8 @@ function dateHeading(number = null) {
   };
 }
 
-/** Shown at the address of a day that has no journal; the Calendar sends people here. */
-export function createOffer({ book: { journals, words }, date, back, onCreated }) {
+/** Shown at the address of a day that has no journal. backTo: what the way back says. */
+export function createOffer({ book: { journals, words }, date, back, backTo = words.all, onCreated }) {
   const heading = dateHeading();
   heading.set(date);
   const begin = button(words.submit, async () => {
@@ -77,7 +80,7 @@ export function createOffer({ book: { journals, words }, date, back, onCreated }
     if (state) said.textContent = 'The journal of this day is not here yet, if there is one. What you write now is put together with it.';
   }, () => {});
   return {
-    node: el('div', { class: 'journal-day' }, backLink(back, words.all), el('header', { class: 'journal-day-head' }, heading.node),
+    node: el('div', { class: 'journal-day' }, backLink(back, backTo), el('header', { class: 'journal-day-head' }, heading.node),
       el('div', { class: 'journal-offer' }, said, begin)),
     key: date,
     focus: () => heading.node.focus({ preventScroll: true }),
@@ -85,17 +88,35 @@ export function createOffer({ book: { journals, words }, date, back, onCreated }
   };
 }
 
+/** The day was deleted elsewhere while it was written on. Resolves to false only if the words are let go. */
+function askToKeep({ oneADay, hasImages }) {
+  return new Promise((resolve) => {
+    let isKept = true; // closing the question, or leaving it unanswered, loses nothing
+    const what = oneADay ? 'day' : 'backtest';
+    const { body, close } = openDialog({ title: `This ${what} was deleted`, onclose: () => resolve(isKept) });
+    const keep = button('Keep what I wrote', () => close(), { kind: 'solid' });
+    body.append(
+      el('p', { class: 'ui-text' }, 'It was deleted in another tab or on another device. What you were writing here'
+        + ` was not saved yet. Keep it, and the ${what} is made again with those words.${hasImages ? ' Its images cannot be brought back.' : ''}`),
+      el('div', { class: 'ui-actions' }, keep, button('Let it go', () => { isKept = false; close(); }, { kind: 'quiet' })));
+    keep.focus();
+  });
+}
+
 /**
- * number: a backtest's; null in the Journal. blocks: what is on the page, see page.js.
+ * number: a backtest's; null in the Journal. blocks: what is on the page, see page.js. back() leaves the
+ * day, and backTo says where to.
  * onMove(journal) after the journal was given another day, onRemoved() after it was deleted here,
- * onLost() if it was deleted somewhere else.
+ * onLost() if it was deleted somewhere else, onKept(journal) if it was then made again with what had been
+ * written here.
  */
-export function createDay({ book, journal: first, number = null, blocks, back, onMove, onRemoved, onLost }) {
+export function createDay({ book, journal: first, number = null, blocks, back, backTo = book.words.all, onMove, onRemoved, onLost, onKept }) {
   const { journals, trades, images, subscribe, words, oneADay } = book;
   const { id } = first;
   let journal = first; // as last read from the store
   let gone = false;
-  let deleting = false;
+  let deleting = false; // or deleted elsewhere: nothing may be stored in it, or said about it
+  const drafts = draftsOf(`day:${id}`); // what was typed here and cannot be stored
   let state = 'saved';
   let timer = 0;
   let turn = 0;
@@ -117,6 +138,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     clearTimeout(fade);
     saveState.dataset.state = next;
     again.hidden = next !== 'error';
+    if (error?.code === 'missing') plan(); // deleted elsewhere
     if (next === 'error') {
       saveText.textContent = `Not saved. ${error.message}`;
       saveText.setAttribute('role', 'alert');
@@ -130,7 +152,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     }
   }
 
-  const autosave = createAutosave({ save: (patch, seen) => journals.update(id, patch, { seen }), onState });
+  const autosave = createAutosave({ save: (patch, seen) => journals.update(id, patch, { seen }), onState, drafts });
 
   // ---------- Fields ----------
 
@@ -159,8 +181,22 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     return own;
   }
 
+  // Checked here by the store's own rules, so that one text that is too long never holds up the rest. What
+  // was put together from two devices may be longer already, and can still be written on.
+  const checked = (key) => (value) => {
+    const fits = (text) => clean(JOURNAL, { [key]: text });
+    try {
+      fits(value);
+    } catch (error) {
+      try { fits(journal[key]); } catch { return value; }
+      throw error;
+    }
+    return value;
+  };
+
   // Texts and lists that another tab or device may be writing on too.
-  const long = (label, path, options) => autosave.bind(field(label, textarea({ ...options })), path, { value: first[path] });
+  const long = (label, path, options) => autosave.bind(field(label, textarea({ ...options })), path,
+    { value: first[path], parse: checked(path) });
 
   function listed(part, key) {
     autosave.list(key, first[key], part.set);
@@ -178,13 +214,19 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
 
   // ---------- The page ----------
 
-  const page = createPage({
-    book,
-    journalId: id,
-    value: blocks,
-    onchange: (next, pause) => autosave.set('page', next, pause),
-  });
-  autosave.hold('page', { base: blocks, value: page.value, take: page.keepUp });
+  const pageError = el('p', { class: 'ui-error', role: 'alert' });
+  const pageField = { setError: (message) => { pageError.textContent = message ?? ''; } };
+  function writePage(next, pause) {
+    try {
+      autosave.set('page', checked('page')(next), pause);
+    } catch (error) {
+      autosave.refuse('page', next, pageField, error.message);
+    }
+  }
+  const unfit = drafts.read('page'); // a page that was too long to be stored
+  const page = createPage({ book, journalId: id, value: unfit?.text ?? blocks, onchange: writePage });
+  autosave.hold('page', { base: unfit?.base ?? blocks, value: page.value, take: page.keepUp });
+  if (unfit) writePage(unfit.text);
 
   // ---------- The date ----------
 
@@ -261,7 +303,8 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
 
     const summed = now.source === 'trades';
     added.hidden = !summed;
-    byHand.node.hidden = summed && document.activeElement !== byHand.control; // emptied to be typed anew
+    byHand.node.hidden = summed && document.activeElement !== byHand.control // emptied to be typed anew
+      && !autosave.isWrong('pnlCents');
     until.hidden = now.source !== 'manual' || !now.tradeCount;
     until.textContent = until.hidden ? '' : `This counts until every trade has a P&L. Then the trades’ sum does. Now: ${withoutPnl(now)}.`;
     if (!summed) return;
@@ -282,20 +325,21 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     const mine = ++turn;
     const { edition } = autosave;
     let next;
-    let deals;
+    let list;
     try {
-      [next, deals] = await Promise.all([journals.get(id), trades.list(id)]);
+      [next, list] = await Promise.all([journals.get(id), trades.list(id)]);
     } catch (error) {
       if (mine === turn && !gone) notify(error.message, { error: true });
       return;
     }
     if (mine !== turn || gone || deleting) return;
     if (!next) {
-      onLost();
+      lost();
       return;
     }
+    deals.settled();
     moved(next);
-    showResult(deals);
+    showResult(list);
     if (!autosave.take(next, edition)) {
       plan();
       return;
@@ -303,6 +347,50 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     // While something is still on its way to the store, the page is newer than what was read.
     if (state === 'saved') for (const take of held) take(next);
   }
+
+  /** Deleted in another tab or on another device. Only what was not stored yet is still here. */
+  async function lost(written = deals.unsaved()) {
+    deleting = true;
+    const patch = autosave.unsaved;
+    if (!Object.keys(patch).length && !written.length && !drafts.any) {
+      onLost();
+      return;
+    }
+    const own = patch.page ?? drafts.read('page')?.text ?? [];
+    if (!await askToKeep({ oneADay, hasImages: own.some(({ image }) => image) })) {
+      drafts.clear();
+      if (!gone) onLost();
+      return;
+    }
+    try {
+      const next = await makeAgain(patch, written);
+      notify(`The ${oneADay ? 'day' : 'backtest'} is here again, with what you wrote.`);
+      if (!gone) onKept(next);
+    } catch (error) {
+      notify(`Not saved. ${error.message}`, { error: true });
+      if (!gone) lost(written); // asked again, with what is left to do
+    }
+  }
+
+  let remade = null; // kept in case its trades fail, so that it is not made twice
+  async function makeAgain(patch, written) {
+    const fields = { ...patch };
+    if (patch.page) fields.page = toBlocks(toLines(patch.page).filter((line) => !line.image));
+    remade ??= await journals.create({ date: journal.date, ...fields }).catch(async (error) => {
+      if (error.code !== 'duplicate') throw error;
+      // Somebody has begun the day anew meanwhile: what is there stays, and this is added to it.
+      const there = await journals.get(error.id);
+      const both = mergeJournals(there, { ...there, ...fields });
+      return journals.update(there.id, Object.fromEntries(['page', ...Object.keys(fields)].map((key) => [key, both[key]])));
+    });
+    while (written.length) {
+      const trade = await trades.create(remade.id, written[0].fields);
+      draftsOf(`trade:${trade.id}`).replace(written.shift().drafts);
+    }
+    drafts.moveTo(`day:${remade.id}`);
+    return remade;
+  }
+
   function plan() {
     timer ||= setTimeout(refresh, PAUSE);
   }
@@ -337,9 +425,12 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     if (now?.page) await page.tidy(now.page);
   }
 
+  const isKept = () => autosave.invalid || deals.invalid; // typed, not stored, and there again next time
+
   async function leave() {
     await move();
-    if (await flush() || await confirm({
+    // What is only marked as wrong is not lost by leaving: see drafts.js.
+    if (await flush() || !(autosave.stuck || deals.stuck) || await confirm({
       title: 'Leave without saving?',
       text: 'Something on this page could not be saved. It is marked where it stands, and is lost if you leave now.',
       action: 'Leave',
@@ -363,6 +454,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
       await flush(); // nothing may be written to it once it is gone
       deleting = true;
       await journals.remove(id);
+      drafts.clear();
       notify(words.removed);
       onRemoved();
     } catch (error) {
@@ -410,7 +502,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
   const extra = [long('Missed opportunities', 'missed', { rows: 2 }), long('Rule violations', 'violations', { rows: 2 }),
     long('Hypothetical outcome', 'hypothetical', { rows: 2 })];
   const used = first.tags.length || first.sessions.length || first.instruments.length
-    || first.missed || first.violations || first.hypothetical;
+    || ['missed', 'violations', 'hypothetical'].some((key) => first[key] || drafts.read(key));
   const more = el('details', { class: 'journal-more', open: Boolean(used) },
     el('summary', {}, 'More, if you want it'),
     el('div', { class: 'journal-more-fields' }, day.node, ...lists, tagField),
@@ -420,9 +512,9 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
 
   const label = `journal-results-${made}`;
   const node = el('div', { class: 'journal-day' },
-    backLink(leave, words.all),
+    backLink(leave, backTo),
     el('header', { class: 'journal-day-head' }, heading.node, result),
-    page.node,
+    page.node, pageError,
     el('section', { class: 'journal-section journal-overview', 'aria-labelledby': label },
       el('h2', { class: 'journal-heading', id: label }, words.done),
       el('div', { class: 'journal-overview-facts' }, byHand.node, until, added),
@@ -444,7 +536,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     focus: () => heading.node.focus({ preventScroll: true }),
     /** Stores what is still waiting; resolves when that is done. */
     destroy() {
-      if (autosave.invalid && !deleting) notify('The P&L was not saved, because it is not an amount.', { error: true });
+      if (isKept() && !deleting) notify('Something you typed could not be saved. It is kept where you typed it.');
       const date = day.control.value; // typed, and left without so much as a Tab
       if (typing && !deleting && date !== journal.date && isPlausible(date)) {
         journals.update(id, { date }).catch((error) => notify(error.message, { error: true }));

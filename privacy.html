@@ -1,0 +1,51 @@
+<!doctype html>
+<!-- A DRAFT, to be read and approved by the owner of AEVUM before it is relied on. It says only what the
+     code of the site does. Left open: how to reach the owner, the region of the database, and how long
+     Supabase and Vercel keep backups and logs. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Privacy · AEVUM</title>
+  <meta name="description" content="What AEVUM keeps, where it is kept, and how to take it away.">
+  <meta name="theme-color" content="#f2ece0">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M8.6 23.6 3.5 29' stroke='%2316130f' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M8 24C4.5 13.5 12.5 4 28.5 3 28.5 18 20 27.5 8 24Z' fill='%238e1b1f'/%3E%3Cpath d='M8.3 23.7C13 17.5 17.5 12.5 23 8.5' fill='none' stroke='%23f2ece0' stroke-width='1.3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="css/privacy.css">
+</head>
+<body class="privacy">
+  <main class="privacy-sheet">
+    <p class="privacy-brand"><a href="./">AEVUM</a></p>
+    <h1>What is kept, and where</h1>
+    <p>AEVUM is a trading journal. It keeps what you write in it, so that you can read it again, and uses it for nothing else.</p>
+
+    <h2>What is kept</h2>
+    <ul>
+      <li>Your email address, and your password in a scrambled form that cannot be read back.</li>
+      <li>What you enter: journals, trades, backtests, images, tags, payments and your starting balance.</li>
+      <li>When each of these was written, and a random number for each browser you use, so that your devices can be kept the same.</li>
+    </ul>
+
+    <h2>Where it is kept</h2>
+    <ul>
+      <li>In your browser, which holds a full copy so that AEVUM works without a connection. Signing out removes it from that browser.</li>
+      <li>In your account, at Supabase, the service that runs the database, the images and the sign-in.</li>
+      <li>The pages of the site are sent to you by Vercel. Your records do not pass through it.</li>
+    </ul>
+    <p>Like any host, both see the address your connection comes from, and may keep logs of it.</p>
+    <p>Other accounts cannot reach your records. They are not locked with a key that only you hold, so whoever runs AEVUM could technically read them in the database.</p>
+
+    <h2>What is not there</h2>
+    <p>No tracking, no analytics, no advertising and no cookies. Nothing is loaded from anybody else. What is stored in your browser is only your copy, and what keeps you signed in.</p>
+
+    <h2>Taking a copy</h2>
+    <p>Open Account, and choose to take a copy of everything.</p>
+    <p>Backtests can be exported as a PDF, or as text with the images, from their own page.</p>
+
+    <h2>Deleting it</h2>
+    <p>You can delete any record where you wrote it. To delete everything, open Account and choose “Delete my account”. Your images, your records and your sign-in are then removed from the server, and the copy from that browser. Other browsers where you were signed in keep their copy until you remove it there. Supabase may hold backups for some time before they too are gone.</p>
+
+    <p class="privacy-back"><a href="./">Back to AEVUM</a></p>
+  </main>
+</body>
+</html>

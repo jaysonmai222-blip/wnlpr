@@ -1,4 +1,4 @@
-/* Shared parts of the sections: js/ui.js. Colours of results are used for results only. */
+/* Shared parts of the sections: js/app/ui.js. Colours of results are used for results only. */
 
 :root {
   --serif: "Kaisei Tokumin", "Hiragino Mincho ProN", "Yu Mincho", Georgia, serif;
@@ -12,6 +12,9 @@
   --loss-wash: rgb(142 27 31 / .11);
   --flat: #5f5a52;
   --flat-wash: rgb(22 19 15 / .05);
+  --bright: rgb(255 253 246 / .7);       /* paper that is pressed or written on */
+  --line-strong: rgb(22 19 15 / .8);     /* the line of what is pointed at */
+  --title: clamp(1.375rem, calc(1rem + 1vw), 1.9375rem); /* the name of a page */
 }
 
 .ui-button {
@@ -32,11 +35,21 @@
 .ui-button.is-quiet, .ui-button.is-danger { padding-inline: .4em; border-color: transparent; letter-spacing: .06em; }
 .ui-button.is-danger { color: var(--crimson-deep); }
 @media (hover: hover) {
-  .ui-button:hover { border-color: var(--ink); background: rgb(255 253 246 / .7); }
-  .ui-button.is-solid:hover { border-color: var(--crimson-deep); background: var(--crimson-deep); }
-  .ui-button.is-quiet:hover, .ui-button.is-danger:hover { border-color: transparent; background: none; text-decoration: underline; text-underline-offset: .35em; }
+  .ui-button:not([aria-disabled="true"]):hover { border-color: var(--ink); background: var(--bright); }
+  .ui-button.is-solid:not([aria-disabled="true"]):hover { border-color: var(--crimson-deep); background: var(--crimson-deep); }
+  .ui-button:is(.is-quiet, .is-danger):not([aria-disabled="true"]):hover { border-color: transparent; background: none; text-decoration: underline; text-underline-offset: .35em; }
 }
-.ui-button:disabled { opacity: .45; cursor: default; }
+.ui-button:is(:disabled, [aria-disabled="true"]) { opacity: .45; cursor: default; }
+
+/* One of several stretches of days, in the Calendar and in Expenses. */
+:is(.calendar-choices, .performance-ranges) > .ui-button { color: var(--ink-soft); }
+:is(.calendar-choices, .performance-ranges) > [aria-pressed="true"] {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--crimson-deep);
+  text-decoration-thickness: 1px;
+  text-underline-offset: .5em;
+}
 
 :is(.ui-button, .ui-control, .ui-close):focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 
@@ -80,9 +93,11 @@ textarea.ui-control { min-height: 5.6rem; resize: vertical; field-sizing: conten
   border-radius: 0;
   background: var(--sheet);
   color: var(--ink);
-  overflow: hidden auto;
-  overscroll-behavior: contain;
+  overflow: hidden;
 }
+/* Only the sheet scrolls, so that a notice has its place below it. */
+.ui-dialog[open] { display: flex; flex-direction: column; }
+.ui-dialog-sheet { flex: 1 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; }
 .ui-dialog.is-large { width: min(100vw - 24px, 76rem); height: calc(100 * var(--vh) - 24px); }
 .ui-dialog::backdrop { background: rgb(22 19 15 / .38); }
 .ui-dialog-sheet { padding: clamp(18px, 3vw, 36px); }
@@ -109,6 +124,23 @@ textarea.ui-control { min-height: 5.6rem; resize: vertical; field-sizing: conten
   transform: rotate(45deg);
 }
 .ui-close::after { transform: rotate(-45deg); }
+
+/* One image on the whole screen. */
+.ui-dialog.is-full { width: 100%; height: calc(100 * var(--vh)); max-height: none; margin: 0; border: 0; }
+.is-full > .ui-dialog-sheet { display: flex; flex-direction: column; padding: max(10px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); overflow: hidden; }
+.is-full .ui-dialog-head { flex: none; align-items: center; justify-content: flex-start; margin-bottom: 8px; }
+.is-full .ui-dialog-title { margin-right: auto; font-size: 1.125rem; }
+.is-full .ui-close { margin-top: 0; }
+.is-full .ui-dialog-body { display: flex; flex: 1 1 0; min-height: 0; }
+.ui-stage { display: flex; flex: 1 1 0; min-width: 0; overflow: auto; overscroll-behavior: contain; outline: none; }
+.ui-stage:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.ui-stage > img { flex: none; max-width: 100%; max-height: 100%; margin: auto; cursor: zoom-in; }
+.ui-stage.is-whole > img { cursor: default; }
+.ui-stage.is-real > img { max-width: none; max-height: none; cursor: zoom-out; }
+/* Around an image that leads there. */
+.ui-see { display: block; width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.ui-see:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+
 @media (prefers-reduced-motion: no-preference) {
   .ui-dialog[open] { animation: ui-sheet .4s var(--settle); }
   @keyframes ui-sheet { from { opacity: 0; transform: translateY(12px); } }
@@ -116,18 +148,28 @@ textarea.ui-control { min-height: 5.6rem; resize: vertical; field-sizing: conten
 
 /* ---------- Notices and states ---------- */
 
-.ui-notice {
+/* At the foot of the screen, and in the way of no press. */
+.ui-notices {
   position: fixed;
   z-index: 60;
-  bottom: calc(20px + env(safe-area-inset-bottom));
-  left: 50%;
-  width: max-content;
-  max-width: calc(100vw - 32px);
+  inset: auto 0 0;
+  display: grid;
+  justify-items: center;
+  pointer-events: none;
+}
+.ui-notices:not(:empty) { padding: 12px 16px calc(16px + env(safe-area-inset-bottom)); }
+/* Meanwhile the page ends above it (css/shell.css), and so does what stands in the corner. */
+.shell-sheet :is(.journal-save, .journal-beside) { translate: 0 calc(-1 * var(--notice-room, 0px)); }
+@media (max-width: 600px) { .dashboard-sheet { height: calc(100% - var(--notice-room, 0px)); } }
+.ui-dialog > .ui-notices, .ui-dialog > .ui-notices:not(:empty) { position: static; flex: none; padding: 0; }
+.ui-dialog > .ui-notices > .ui-notice { width: 100%; padding-inline: clamp(18px, 3vw, 36px); }
+
+.ui-notice {
   padding: .7rem 1.2rem;
   background: var(--ink);
   color: #fff;
   font: 400 .9375rem / 1.45 var(--serif);
-  transform: translateX(-50%);
+  overflow-wrap: anywhere;
 }
 .ui-notice.is-error { background: var(--crimson-deep); }
 .ui-state { display: grid; justify-items: center; gap: .9rem; margin: 0; padding: clamp(32px, 9vh, 96px) 16px; color: var(--ink-soft); font: 400 1rem / 1.6 var(--serif); text-align: center; }

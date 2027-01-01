@@ -6,8 +6,8 @@ import { DataError } from '../../data/errors.js';
 import { editMoney, formatMoney, parseMoney } from '../../data/money.js';
 import { performance } from '../../data/results.js';
 import { journals, settings, subscribe } from '../../data/store.js';
-import { leftWithoutPnl } from '../journal/wording.js';
-import { button, el, emptyState, errorState, field, input, loading, notify, openDialog } from '../../ui.js';
+import { count, leftWithoutPnl } from '../journal/wording.js';
+import { button, confirmLoss, createReader, el, emptyState, field, input, notify, openDialog } from '../../app/ui.js';
 import { createCurve } from './curve.js';
 
 const RANGES = {
@@ -20,7 +20,6 @@ const RANGES = {
 let range = 'All'; // outside the section, so it is still chosen after a look at another page
 
 const SOURCES = ['journals', 'trades', 'settings'];
-const plural = (n, word) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
 const minus = (text) => text.replace('-', '−');
 const tone = (value) => (value > 0 ? 'gain' : value < 0 ? 'loss' : '');
 const inR = (r) => {
@@ -71,10 +70,16 @@ function openBalance(current, onclose) {
       }
     }
   }
-  const { body, close } = openDialog({ title: 'Starting balance', onclose });
+  const before = amount.control.value;
+  const { body, close, ask } = openDialog({
+    title: 'Starting balance',
+    onclose,
+    beforeClose: () => amount.control.value === before || confirmLoss(),
+  });
   body.append(el('form', { class: 'performance-form', noValidate: true, onsubmit: save }, amount.node,
     el('div', { class: 'ui-actions' }, el('button', { type: 'submit', class: 'ui-button is-solid' }, 'Save'),
-      button('Cancel', () => close(), { kind: 'quiet' }))));
+      // As the cross does, it asks before anything typed is lost.
+      button('Cancel', ask, { kind: 'quiet' }))));
   amount.control.focus();
   return close;
 }
@@ -144,7 +149,7 @@ export function createPerformance() {
     const lacking = [
       missing && `${isSet ? 'Net P&L, equity and return' : 'Net P&L'}: ${missing}.`,
       before && `Before this period, and so in the equity: ${before}.`,
-      all.laterDays && `${plural(all.laterDays, 'journal')} dated after today left out.`,
+      all.laterDays && `${count(all.laterDays, 'journal')} dated after today left out.`,
     ].filter(Boolean);
     gaps.hidden = !lacking.length;
     gaps.textContent = lacking.join(' ');
@@ -161,7 +166,7 @@ export function createPerformance() {
     });
     average.set(all.averageR === null ? '–' : inR(all.averageR), {
       mark: tone(Math.round((all.averageR ?? 0) * 100)),
-      small: all.measured ? `over ${plural(all.measured, 'trade')}, break-even as 0R` : 'no trades with an R',
+      small: all.measured ? `over ${count(all.measured, 'trade')}, break-even as 0R` : 'no trades with an R',
     });
     const reasons = [
       out.unfinished && `${out.unfinished} without a P&L`,
@@ -172,39 +177,21 @@ export function createPerformance() {
     leftOut.textContent = `Left out of the R figures: ${reasons.join(', ')}.`;
   }
 
-  let reading = false;
-  let again = false;
-  // As in expenses.js: changes during a reading are caught by one more.
-  async function refresh() {
-    if (reading) {
-      again = true;
-      return;
-    }
-    reading = true;
-    const slow = setTimeout(() => !days && !gone && problem.replaceChildren(loading()), 250);
-    try {
-      do {
-        again = false;
-        const [list, { startingBalanceCents }] = await Promise.all([journals.list({ trades: true }), settings.get()]);
-        if (gone) return;
-        days = list;
-        startCents = startingBalanceCents;
-      } while (again);
+  const refresh = createReader({
+    place: problem,
+    what: 'The trading performance',
+    clears: false,
+    isGone: () => gone,
+    read: () => Promise.all([journals.list({ trades: true }), settings.get()]),
+    take([list, { startingBalanceCents }]) {
+      days = list;
+      startCents = startingBalanceCents;
+    },
+    show() {
       problem.replaceChildren();
       render();
-    } catch (error) {
-      if (gone) return;
-      if (days) {
-        console.error('AEVUM: the trading performance could not be brought up to date.', error);
-        notify('The trading performance could not be brought up to date.', { error: true });
-      } else {
-        problem.replaceChildren(errorState(error, refresh));
-      }
-    } finally {
-      clearTimeout(slow);
-      reading = false;
-    }
-  }
+    },
+  });
 
   const seen = () => !document.hidden && render(); // a new day may have begun meanwhile
   document.addEventListener('visibilitychange', seen);

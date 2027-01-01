@@ -1,58 +1,19 @@
 // The Expenses and Refinement pages in a real browser: node tests/expenses.test.cjs
-// Needs Playwright, which only the tests use; words after the name pick out tests.
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const http = require('node:http');
-const path = require('node:path');
-const { chromium } = require('playwright');
-
-const ROOT = path.join(__dirname, '..');
-const TYPES = {
-  '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2',
-};
-const server = http.createServer((request, response) => {
-  const name = new URL(request.url, 'http://x').pathname;
-  if (name === '/js/config.js') { // no accounts: everything stays in the browser
-    response.writeHead(200, { 'content-type': 'text/javascript' });
-    response.end("export const SUPABASE = { url: '', key: '' };");
-    return;
-  }
-  const file = path.join(ROOT, name === '/' ? 'index.html' : name);
-  fs.readFile(file, (error, body) => {
-    response.writeHead(error ? 404 : 200, { 'content-type': TYPES[path.extname(file)] ?? 'text/plain' });
-    response.end(error ? '' : body);
-  });
-});
-
-let browser;
-let address;
-let contexts = [];
-let errors = [];
+const { at, newContext, script, expect, run } = require('./helpers/web.cjs');
 
 async function visit(context, hash = '#expenses') {
   const page = await context.newPage();
-  page.setDefaultTimeout(10000);
   // The other two pages have tests of their own; the entrance fetches them ahead of time.
-  await page.route(/\/js\/sections\/(journal|calendar)\.js/, (route) => route.fulfill({
-    contentType: 'text/javascript', body: 'export const createSection = () => ({ destroy() {} });',
-  }));
-  page.on('pageerror', (error) => errors.push(String(error)));
-  page.on('console', (message) => message.type() === 'error'
-    && !message.location().url.endsWith('/favicon.ico') && errors.push(`${message.text()} ${message.location().url}`));
-  await page.goto(address + hash);
+  await page.route(/\/js\/sections\/(journal|calendar)\.js/, script('export const createSection = () => ({ destroy() {} });'));
+  await page.goto(at(hash));
   if (hash === '#expenses') await ready(page);
   return page;
 }
 const ready = (page) => page.waitForSelector('.expenses-account:not([hidden])');
 
-async function open({ size = [1440, 900], ...options } = {}) {
-  const context = await browser.newContext({
-    viewport: { width: size[0], height: size[1] }, reducedMotion: 'reduce', ...options,
-  });
-  contexts.push(context);
-  return visit(context);
-}
+const open = async (options) => visit(await newContext({ reducedMotion: 'reduce', ...options }));
 
 async function fill(page, { description, amount, date, category, notes }) {
   if (description !== undefined) await page.fill('dialog [name=description]', description);
@@ -263,7 +224,7 @@ const tests = {
     const page = await open({ size: [1440, 500] });
     await seed(page, Array.from({ length: 30 }, (_, i) => ['expense', `Fee ${i}`, 100, '2026-05-05', 'Other']));
     await rows(page, 30);
-    const other = await visit(contexts.at(-1));
+    const other = await visit(page.context());
     const edit = page.getByRole('button', { name: /^Edit Fee 3,/ });
     await edit.focus();
     const scrolled = () => page.evaluate(() => document.querySelector('.shell-sheet').scrollTop);
@@ -365,8 +326,7 @@ const tests = {
   },
 
   async 'a failure to read is shown and can be tried again'() {
-    const context = await browser.newContext({ reducedMotion: 'reduce' });
-    contexts.push(context);
+    const context = await newContext({ reducedMotion: 'reduce' });
     await context.addInitScript(() => {
       const { getAll } = IDBObjectStore.prototype;
       window.broken = true;
@@ -380,14 +340,14 @@ const tests = {
     await page.evaluate(() => { window.broken = false; });
     await page.getByRole('button', { name: 'Try again' }).click();
     await ready(page);
-    errors = errors.filter((text) => !/AEVUM:/.test(text));
+    expect(/AEVUM:/);
   },
 
   async 'refinement is a quiet page'() {
     const page = await open();
     for (const width of [320, 1440]) {
       await page.setViewportSize({ width, height: 844 });
-      await page.goto(`${address}#refinement`);
+      await page.goto(at('#refinement'));
       await page.waitForSelector('.refinement');
       assert.equal(await page.textContent('.shell-main h1'), 'REFINEMENT');
       assert.equal(await page.textContent('.refinement-text'), 'This page is being prepared.');
@@ -397,30 +357,141 @@ const tests = {
       }), 0);
     }
   },
+
+  async 'a form left half filled is there again, one for each kind, and goes once saved or let go'() {
+    const page = await open();
+    const press = (name) => page.getByRole('button', { name }).click();
+    const values = () => page.$$eval('dialog [name]', (all) => all.map((node) => node.value));
+    const away = async (leave) => {
+      await leave();
+      await page.waitForFunction(() => !document.querySelector('dialog, .expenses'));
+      await page.getByText('What you typed is kept').waitFor();
+      await page.evaluate(() => { location.hash = '#expenses'; });
+      await ready(page);
+    };
+    const today = await page.evaluate(async () => (await import('/js/data/dates.js')).today());
+    await press('ADD EXPENSE');
+    await fill(page, { description: 'Long typed thing', amount: '1x', notes: 'Many notes' });
+    await away(() => page.evaluate(() => { location.hash = '#calendar'; }));
+    await press('ADD INCOME');
+    assert.deepEqual(await values(), ['', '', today, '', '']);
+    assert.equal(await page.getByText('This is what you had begun.').isVisible(), false);
+    await fill(page, { description: 'Payout' });
+    await away(() => page.goBack());
+    await page.reload();
+    await ready(page);
+    await press('ADD EXPENSE');
+    await page.getByText('This is what you had begun.').waitFor();
+    assert.deepEqual(await values(), ['Long typed thing', '1x', today, '', 'Many notes']);
+    await fill(page, { amount: '10', category: 'Other' });
+    await save(page);
+    await same(page, ['Long typed thing']);
+    await press('ADD EXPENSE');
+    assert.deepEqual(await values(), ['', '', today, '', '']);
+    await page.keyboard.press('Escape');
+    await shut(page);
+    await press('ADD INCOME');
+    assert.equal((await values())[0], 'Payout');
+    await press('Start afresh');
+    assert.deepEqual(await values(), ['', '', today, '', '']);
+    assert.equal(await focused(page), ''); // in the first field
+    // Escape still asks, and what is let go then does not come back.
+    await fill(page, { description: 'Nothing' });
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: 'Close without saving?' }).getByRole('button', { name: 'Close', exact: true }).last().click();
+    await shut(page);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('aevum-drafts')), null);
+    assert.equal((await names(page)).length, 1);
+  },
+
+  async 'a draft is for nobody but who wrote it'() {
+    const page = await open();
+    const begin = async () => {
+      await page.getByRole('button', { name: 'ADD EXPENSE' }).click();
+      const text = await page.inputValue('dialog [name=description]');
+      await page.fill('dialog [name=description]', 'Mine alone');
+      await page.evaluate(() => { location.hash = '#calendar'; });
+      await page.waitForFunction(() => !document.querySelector('dialog, .expenses'));
+      return text;
+    };
+    await begin();
+    const kept = await page.evaluate(() => sessionStorage.getItem('aevum-drafts'));
+    assert.match(kept, /Mine alone/);
+    // Somebody signs in here.
+    await page.evaluate(async () => (await import('/js/data/whose.js')).setAccount({ id: 'other' }));
+    assert.equal(await page.evaluate(async () => {
+      const { draftsOf } = await import('/js/data/drafts.js');
+      return draftsOf('new:expense').any || sessionStorage.getItem('aevum-drafts') !== null;
+    }), false);
+    // Left by another account before this page was loaded.
+    await page.evaluate((text) => {
+      localStorage.clear();
+      sessionStorage.setItem('aevum-drafts', JSON.stringify({ ...JSON.parse(text), whose: 'aevum-other' }));
+      location.hash = '#expenses';
+    }, kept);
+    await page.reload();
+    await ready(page);
+    assert.equal(await begin(), '');
+    assert.doesNotMatch(await page.evaluate(() => sessionStorage.getItem('aevum-drafts')), /aevum-other/);
+  },
+
+  async 'an entry that the filter hides is said to be, and can be shown'() {
+    const page = await open();
+    await seed(page, SAMPLE);
+    await rows(page, 4);
+    await page.getByLabel('Category').selectOption('income');
+    await rows(page, 2);
+    await add(page, 'EXPENSE', { description: 'Hidden one', amount: '5', date: '2026-04-01', category: 'Resets' });
+    const line = page.locator('.expenses-hidden');
+    await line.getByText('“Hidden one” is saved, but the filter hides it.').waitFor();
+    assert.match(await page.locator('.ui-notice').textContent(), /saved, but the filter hides it/);
+    await line.getByRole('button').click();
+    await rows(page, 5);
+    assert.match(await focused(page), /^Edit Hidden one/);
+    assert.equal(await line.isVisible(), false);
+    // One that shows needs no such words; choosing another filter by hand takes them back.
+    await add(page, 'INCOME', { description: 'Seen', amount: '5', date: '2026-04-02', category: 'Other' });
+    assert.equal(await line.isVisible(), false);
+    await page.getByLabel('Category').selectOption('income');
+    await add(page, 'EXPENSE', { description: 'Again', amount: '5', date: '2026-04-03', category: 'Other' });
+    await line.waitFor();
+    await page.getByLabel('Category').selectOption('expense');
+    assert.equal(await line.isVisible(), false);
+  },
+
+  async 'an entry is repeated with the date of today'() {
+    const page = await open();
+    await seed(page, [['expense', 'Data', 2950, '2026-01-05', 'Data feeds', 'Monthly']]);
+    const today = await page.evaluate(async () => (await import('/js/data/dates.js')).today());
+    await page.getByRole('button', { name: /^Repeat Data/ }).click();
+    await page.getByRole('dialog', { name: 'Add expense' }).waitFor();
+    assert.deepEqual(await page.$$eval('dialog [name]', (all) => all.map((node) => node.value)),
+      ['Data', '29.50', today, 'Data feeds', 'Monthly']);
+    await page.keyboard.press('Escape'); // nothing typed, nothing asked
+    await shut(page);
+    await page.getByRole('button', { name: /^Repeat Data/ }).click();
+    await save(page);
+    await rows(page, 2);
+    assert.deepEqual(await page.evaluate(async () => (await (await import('/js/data/store.js')).transactions.list())
+      .map(({ date, amountCents }) => [date, amountCents])), [[today, 2950], ['2026-01-05', 2950]]);
+  },
+
+  async 'the starting balance asks before what was typed is lost'() {
+    const page = await open();
+    const question = page.getByRole('dialog', { name: 'Close without saving?' });
+    const form = page.getByRole('dialog', { name: 'Starting balance' });
+    await page.getByRole('button', { name: 'Set starting balance' }).click();
+    await page.keyboard.press('Escape');
+    await shut(page);
+    await page.getByRole('button', { name: 'Set starting balance' }).click();
+    await form.getByRole('textbox').fill('50000');
+    await page.keyboard.press('Escape');
+    await question.getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(await form.getByRole('textbox').inputValue(), '50000');
+    await form.getByRole('button', { name: 'Cancel' }).click();
+    await question.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await shut(page);
+  },
 };
 
-(async () => {
-  await new Promise((resolve) => { server.listen(0, 'localhost', resolve); });
-  address = `http://localhost:${server.address().port}/`;
-  browser = await chromium.launch();
-  const wanted = process.argv.slice(2);
-  let failed = 0;
-  for (const [name, test] of Object.entries(tests)) {
-    if (wanted.length && !wanted.some((word) => name.includes(word))) continue;
-    errors = [];
-    try {
-      const note = await test();
-      assert.deepEqual(errors, [], 'errors in the console');
-      console.log(`ok    ${name}${note ? ` (${note})` : ''}`);
-    } catch (error) {
-      failed += 1;
-      console.log(`FAIL  ${name}\n${error.stack}`);
-    }
-    await Promise.all(contexts.map((made) => made.close()));
-    contexts = [];
-  }
-  await browser.close();
-  server.close();
-  console.log(failed ? `${failed} failed` : 'All passed');
-  process.exitCode = failed ? 1 : 0;
-})();
+run(tests);

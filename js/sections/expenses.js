@@ -3,16 +3,17 @@
 
 import { arrival, arrivalWords, onArrival } from '../data/arrival.js';
 import { formatDate, isDate, today } from '../data/dates.js';
+import { draftsOf } from '../data/drafts.js';
 import { DataError } from '../data/errors.js';
 import { editMoney, formatMoney, parseMoney } from '../data/money.js';
 import { totals } from '../data/results.js';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, subscribe, transactions } from '../data/store.js';
-import { button, confirm, el, emptyState, errorState, field, input, loading, notify, openDialog, textarea, useStyles } from '../ui.js';
+import { button, confirm, confirmLoss, createReader, el, emptyState, field, input, notify, openDialog, setText, textarea, useStyles } from '../app/ui.js';
 import { createPerformance } from './expenses/performance.js';
+import { count } from './journal/wording.js';
 
 const CATEGORIES = { expense: EXPENSE_CATEGORIES, income: INCOME_CATEGORIES };
 const WORDS = { expense: 'Expense', income: 'Income' };
-const PATIENCE = 250; // ms before "Loading" is worth showing
 const LONG_AMOUNT = 13; // characters; longer ones get a line of their own on phones
 
 const NO_FILTERS = { kind: 'all', from: '', to: '' };
@@ -28,17 +29,23 @@ function matches({ type, category, date }, { kind, from, to }) {
     && (!from || date >= from) && (!to || date <= to);
 }
 
-/** The sheet for a new record, or for `record` when it is being edited. onsaved runs once it is shut. */
-function openForm({ type, record = null, onclose, onsaved }) {
+/**
+ * The sheet for a new record, or for `record` when it is being edited. like: one that a new record is to
+ * repeat. onsaved(record) runs once it is shut. What is typed is kept as a draft until it is saved or let
+ * go, and is there again when the same sheet is opened anew.
+ */
+function openForm({ type, record = null, like = null, onclose, onsaved }) {
   const noun = WORDS[type].toLowerCase();
-  // Made now, not on Save: however often Save is pressed, it is one payment.
-  const id = record?.id ?? crypto.randomUUID?.();
+  const drafts = draftsOf(record ? `payment:${record.id}` : like ? `repeat:${like.id}` : `new:${type}`);
+  // Made now, not on Save: however often Save is pressed, it is one payment. A draft keeps it.
+  let id = record?.id ?? drafts.read('id') ?? crypto.randomUUID?.();
+  const given = record ?? like;
   const start = {
-    description: record?.description ?? '',
-    amount: editMoney(record?.amountCents),
+    description: given?.description ?? '',
+    amount: editMoney(given?.amountCents),
     date: record?.date ?? today(),
-    category: record?.category ?? '',
-    notes: record?.notes ?? '',
+    category: given?.category ?? '',
+    notes: given?.notes ?? '',
   };
 
   const categories = el('select', { name: 'category', required: true },
@@ -57,7 +64,7 @@ function openForm({ type, record = null, onclose, onsaved }) {
       ? 'Record a refund here once, and leave the original expense as it is, so that it is not counted twice.' : '';
   };
   for (const [name, { control, setError }] of Object.entries(fields)) {
-    control.value = start[name];
+    control.value = drafts.read(name) ?? start[name];
     control.addEventListener('input', () => setError(null));
   }
   categories.addEventListener('change', setHint);
@@ -66,6 +73,25 @@ function openForm({ type, record = null, onclose, onsaved }) {
   const typed = () => Object.fromEntries(Object.entries(fields).map(([name, { control }]) => [name, control.value]));
   const isTouched = () => fields.date.control.validity.badInput
     || Object.entries(typed()).some(([name, value]) => value !== start[name]);
+
+  // Only what was typed, so that a date left alone is today's whenever the draft is taken up.
+  function keep() {
+    const changed = Object.entries(typed()).filter(([name, value]) => value !== start[name]);
+    drafts.replace(changed.length ? { ...Object.fromEntries(changed), ...(id && !record && { id }) } : {});
+  }
+
+  const begun = el('p', { class: 'ui-hint expenses-begun', hidden: !drafts.any }, 'This is what you had begun.',
+    button('Start afresh', () => {
+      drafts.clear();
+      id = record?.id ?? crypto.randomUUID?.();
+      for (const [name, { control, setError }] of Object.entries(fields)) {
+        control.value = start[name];
+        setError(null);
+      }
+      setHint();
+      begun.hidden = true;
+      fields.description.control.focus();
+    }, { kind: 'quiet' }));
 
   // The record as typed, or null once every wrong field says what is wrong with it.
   function read() {
@@ -99,17 +125,19 @@ function openForm({ type, record = null, onclose, onsaved }) {
     const values = read();
     if (!values) return;
     saving = true;
+    let saved = record;
     try {
       if (record) {
         // Only what was changed, so that a change made meanwhile in another tab stays.
         const patch = Object.fromEntries(Object.entries(values).filter(([name, value]) => value !== record[name]));
-        if (Object.keys(patch).length) await transactions.update(id, patch);
+        if (Object.keys(patch).length) saved = await transactions.update(id, patch);
       } else {
-        await transactions.create({ id, type, ...values });
+        saved = await transactions.create({ id, type, ...values });
       }
+      drafts.clear();
       close();
-      onsaved();
       notify(record ? 'The change is saved.' : `The ${noun} is saved.`);
+      onsaved(saved);
     } catch (error) {
       saving = false;
       const known = error instanceof DataError && fields[error.field === 'amountCents' ? 'amount' : error.field];
@@ -123,19 +151,24 @@ function openForm({ type, record = null, onclose, onsaved }) {
     }
   }
 
-  const { dialog, body, close } = openDialog({
+  const { body, close, ask } = openDialog({
     title: `${record ? 'Edit' : 'Add'} ${noun}`,
-    onclose,
-    beforeClose: () => !isTouched() || confirm({
-      title: 'Close without saving?', text: 'What you have typed will be lost.', action: 'Close',
-    }),
+    onclose: () => {
+      if (drafts.any) notify('What you typed is kept for when you open this again.'); // left with Back, say
+      onclose();
+    },
+    beforeClose: async () => {
+      if (isTouched() && !await confirmLoss()) return false;
+      drafts.clear();
+      return true;
+    },
   });
-  body.append(el('form', { class: 'expenses-form', noValidate: true, onsubmit: save },
-    fields.description.node, fields.amount.node, fields.date.node, fields.category.node, hint, fields.notes.node,
+  body.append(el('form', { class: 'expenses-form', noValidate: true, onsubmit: save, oninput: keep },
+    begun, fields.description.node, fields.amount.node, fields.date.node, fields.category.node, hint, fields.notes.node,
     el('div', { class: 'ui-actions expenses-form-actions' },
       el('button', { type: 'submit', class: 'ui-button is-solid' }, record ? 'Save changes' : `Save ${noun}`),
       // As the cross does, it asks before anything typed is lost.
-      button('Cancel', () => dialog.querySelector('.ui-close').click(), { kind: 'quiet' }))));
+      button('Cancel', ask, { kind: 'quiet' }))));
   fields.description.control.focus();
   return close;
 }
@@ -152,13 +185,14 @@ function createRow(id) {
     notes: part('notes', 'p'),
   };
   const edit = button('Edit', null, { kind: 'quiet', dataset: { action: 'edit' } });
+  const again = button('Repeat', null, { kind: 'quiet', dataset: { action: 'repeat' } });
   const remove = button('Delete', null, { kind: 'quiet', dataset: { action: 'delete' } });
   const node = el('li', { class: 'expenses-row', dataset: { id } },
     parts.description,
     el('p', { class: 'expenses-row-meta' }, parts.date, ' ', parts.type, ' ', parts.category),
     parts.amount,
     parts.notes,
-    el('div', { class: 'expenses-row-actions' }, edit, remove));
+    el('div', { class: 'expenses-row-actions' }, edit, again, remove));
   let shown = null;
   return {
     node,
@@ -178,6 +212,7 @@ function createRow(id) {
       node.classList.toggle('is-long', amount.length > LONG_AMOUNT);
       const name = `${record.description}, ${amount}, ${formatDate(record.date)}`;
       edit.setAttribute('aria-label', `Edit ${name}`);
+      again.setAttribute('aria-label', `Repeat ${name}`);
       remove.setAttribute('aria-label', `Delete ${name}`);
     },
   };
@@ -210,21 +245,44 @@ export function createSection({ body }) {
 
   // ---------- The parts ----------
 
-  const open = (type, record) => {
+  /** more: { record } or { like }, see openForm(). */
+  const open = (type, more = {}) => {
+    hidden.hidden = true;
     closeForm = openForm({
       type,
-      record,
+      ...more,
       onclose: () => { closeForm = null; },
-      onsaved: () => {
+      onsaved: (saved) => {
+        if (gone) return;
+        if (!matches(saved, filters)) tellHidden(saved, more);
         if (document.activeElement === document.body) heading.focus({ preventScroll: true });
         refresh();
       },
     });
   };
 
+  // Saved, and nowhere to be seen: said where the form was opened from, until it is no longer so.
+  const hiddenText = el('span');
+  const hidden = el('p', { class: 'ui-text expenses-hidden', hidden: true }, hiddenText,
+    button('Show', () => {
+      const { id } = hidden.dataset;
+      clearFilters();
+      const line = rows.get(id)?.node;
+      line?.scrollIntoView({ block: 'center' });
+      line?.querySelector('[data-action="edit"]').focus({ preventScroll: true });
+    }, { kind: 'quiet', 'aria-label': 'Show it, and clear the filters' }));
+  function tellHidden({ id, type, description }, { record, like }) {
+    hidden.dataset.id = id;
+    hiddenText.textContent = `“${description}” is saved, but the filter hides it.`;
+    hidden.hidden = false;
+    if (record || like) filterBar.after(hidden);
+    else head.after(hidden);
+    notify(`The ${WORDS[type].toLowerCase()} is saved, but the filter hides it.`);
+  }
+
   const summary = createTotals('expenses-totals', ['Total spent', 'Total earned', 'Net balance']);
   const filtered = createTotals('expenses-filtered-totals', ['Filtered spent', 'Filtered earned', 'Filtered net']);
-  const count = el('p', { class: 'expenses-count', role: 'status' });
+  const tally = el('p', { class: 'expenses-count', role: 'status' });
   const heading = el('h2', { class: 'expenses-heading', tabIndex: -1 }, 'History');
   const ledger = el('ul', { class: 'expenses-ledger', onclick: press });
   const state = el('div', { class: 'expenses-state' });
@@ -252,17 +310,17 @@ export function createSection({ body }) {
     el('section', { 'aria-label': 'Totals' }, summary.node),
     trading.node,
     el('section', { class: 'expenses-history', 'aria-label': 'History' },
-      el('div', { class: 'expenses-history-head' }, heading, count, toggle),
+      el('div', { class: 'expenses-history-head' }, heading, tally, toggle),
       filterBar, filtered.node, ledger, state));
   const problem = el('div');
   const coming = el('p', { class: 'ui-text expenses-coming', role: 'status', hidden: true });
+  const head = el('header', { class: 'expenses-head' },
+    el('h1', { class: 'expenses-title' }, 'EXPENSES'),
+    el('div', { class: 'ui-actions' },
+      button('ADD EXPENSE', () => open('expense'), { kind: 'solid' }),
+      button('ADD INCOME', () => open('income'))));
   const root = el('div', { class: 'expenses' },
-    el('header', { class: 'expenses-head' },
-      el('h1', { class: 'expenses-title' }, 'EXPENSES'),
-      el('div', { class: 'ui-actions' },
-        button('ADD EXPENSE', () => open('expense'), { kind: 'solid' }),
-        button('ADD INCOME', () => open('income')))),
-    problem, coming, account,
+    head, problem, coming, account,
     el('p', { class: 'expenses-aside' }, 'Journal results are not counted in the totals or the history.'));
 
   // ---------- Filters ----------
@@ -297,6 +355,7 @@ export function createSection({ body }) {
     const [first, last] = checkDates();
     filters = { kind: kind.control.value, from: first, to: last };
     order = sort.control.value;
+    hidden.hidden ||= matches(all.find(({ id }) => id === hidden.dataset.id) ?? {}, filters);
     render();
   }
 
@@ -304,6 +363,7 @@ export function createSection({ body }) {
     filters = { ...NO_FILTERS };
     showFilters();
     checkDates();
+    hidden.hidden = true;
     render();
     heading.focus({ preventScroll: true }); // the button that was pressed is gone
   }
@@ -345,18 +405,16 @@ export function createSection({ body }) {
     const isFiltered = Object.keys(NO_FILTERS).some((key) => filters[key] !== NO_FILTERS[key]);
     const shown = isFiltered ? all.filter((record) => matches(record, filters)) : [...all];
     if (order === 'oldest') shown.reverse();
-    const entries = `${all.length.toLocaleString('en-US')} ${all.length === 1 ? 'entry' : 'entries'}`;
+    const entries = count(all.length, 'entry', 'entries');
 
     summary.fill(all, !standing);
-    const said = standing ? arrivalWords(standing, 'records') : '';
-    if (coming.textContent !== said) coming.textContent = said;
+    setText(coming, standing ? arrivalWords(standing, 'records') : '');
     coming.hidden = !standing;
     trading.node.hidden = Boolean(standing); // a curve of some of the days would be another curve
     filtered.fill(shown, !standing);
     filtered.node.hidden = !isFiltered || !shown.length;
-    const text = isFiltered ? `${shown.length.toLocaleString('en-US')} of ${entries} shown` : entries + (standing ? ' so far' : '');
-    if (count.textContent !== text) count.textContent = text; // said aloud only when it is news
-    count.hidden = !all.length;
+    setText(tally, isFiltered ? `${shown.length.toLocaleString('en-US')} of ${entries} shown` : entries + (standing ? ' so far' : ''));
+    tally.hidden = !all.length;
     toggle.hidden = !all.length;
     filterBar.hidden = !all.length;
     clear.hidden = !isFiltered && !from.control.value && !to.control.value;
@@ -377,7 +435,11 @@ export function createSection({ body }) {
     const record = action && all.find((one) => one.id === id);
     if (!record) return;
     if (action === 'edit') {
-      open(record.type, record);
+      open(record.type, { record });
+      return;
+    }
+    if (action === 'repeat') {
+      open(record.type, { like: record });
       return;
     }
     const sure = await confirm({
@@ -397,45 +459,23 @@ export function createSection({ body }) {
 
   // ---------- Loading ----------
 
-  let reading = false;
-  let again = false;
-  // Changes that arrive during a reading are caught by one more, not by one each.
-  async function refresh() {
-    if (reading) {
-      again = true;
-      return;
-    }
-    reading = true;
-    const slow = setTimeout(() => !all && !gone && problem.replaceChildren(loading()), PATIENCE);
-    try {
-      do {
-        again = false;
-        const now = await arrival(); // first, so that it is never ahead of the list
-        const list = await transactions.list();
-        if (gone) return;
-        [all, standing] = [list, now];
-        const known = new Set(all.map(({ id }) => id));
-        for (const id of rows.keys()) if (!known.has(id)) rows.delete(id);
-        problem.replaceChildren();
-        account.hidden = false;
-        render();
-      } while (again);
-    } catch (error) {
-      if (gone) return;
-      if (all) {
-        console.error('AEVUM: the transactions could not be read again.', error);
-        notify('The list could not be brought up to date.', { error: true });
-      } else {
-        problem.replaceChildren(errorState(error, () => {
-          problem.replaceChildren();
-          refresh();
-        }));
-      }
-    } finally {
-      clearTimeout(slow);
-      reading = false;
-    }
-  }
+  const refresh = createReader({
+    place: problem,
+    what: 'The list',
+    isGone: () => gone,
+    async read() {
+      const now = await arrival(); // first, so that it is never ahead of the list
+      return [await transactions.list(), now];
+    },
+    take(found) {
+      [all, standing] = found;
+      const known = new Set(all.map(({ id }) => id));
+      for (const id of rows.keys()) if (!known.has(id)) rows.delete(id);
+      problem.replaceChildren();
+      account.hidden = false;
+      render();
+    },
+  });
 
   showFilters();
   unfold(Object.values(filters).some((value) => value && value !== 'all'));

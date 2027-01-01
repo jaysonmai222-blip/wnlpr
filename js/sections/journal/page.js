@@ -4,12 +4,12 @@
 // Writing itself is left to the browser. Whatever touches an image, and every paste, is worked out
 // on the page's lines (lines.js) and drawn, and undo is our own (history.js).
 
-import { weave } from '../../account/merge.js';
+import { weave } from '../../data/merge.js';
 import { backtestBook, journalBook } from '../../data/store.js';
 import { isVisitor, onAccount } from '../../data/whose.js';
-import { button, el, notify, openDialog, useStyles } from '../../ui.js';
+import { button, el, notify, openDialog, openPicture, sayable, useStyles } from '../../app/ui.js';
 import { STILL } from './autosave.js';
-import { meansWords, readData, sayLeftOut } from './clipboard.js';
+import { hasFiles, imageField, meansWords, readData, sayLeftOut } from './clipboard.js';
 import { createHistory } from './history.js';
 import { endOf, follow, isBefore, pad, replace, slice, toBlocks, toLines } from './lines.js';
 
@@ -142,14 +142,9 @@ export function createPage({ book: { images, words }, journalId, value, onchange
     class: 'page-sheet', role: 'textbox', 'aria-multiline': 'true', 'aria-label': words.page,
     'data-hint': words.hint, contentEditable: 'true', spellcheck: true,
   });
-  const file = el('input', {
-    type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', multiple: true, hidden: true,
-    'aria-label': 'Images',
-    onchange: () => {
-      const { to } = whereNow();
-      add([...file.files], { from: to, to }); // beside what is selected, not in place of it
-      file.value = '';
-    },
+  const file = imageField('Images', (files) => {
+    const { to } = whereNow();
+    add(files, { from: to, to }); // beside what is selected, not in place of it
   });
   const removed = button('', () => showRemoved(), { kind: 'quiet', hidden: true });
   const node = el('div', { class: 'page' }, sheet,
@@ -214,7 +209,7 @@ export function createPage({ book: { images, words }, journalId, value, onchange
   // Back on the page, so that no tab and no other device clears it away as unused.
   function keep(image) {
     during(images.keep(image).catch((error) => {
-      if (error.code !== 'missing') notify(error.message, { error: true });
+      if (error.code !== 'missing') notify(sayable(error), { error: true });
     }));
   }
 
@@ -419,7 +414,7 @@ export function createPage({ book: { images, words }, journalId, value, onchange
       settle();
       history.amend(readLines(sheet));
     }
-    const [{ message }] = errors;
+    const message = sayable(errors[0]);
     notify(lost.length > 1 ? `${lost.length} images were not added. ${message}` : message, { error: true });
   }
 
@@ -484,8 +479,7 @@ export function createPage({ book: { images, words }, journalId, value, onchange
   }
 
   function enlarge(target) {
-    const { body } = openDialog({ title: 'Image', size: 'large' });
-    body.append(el('img', { class: 'page-large', src: pictures.get(target.dataset.image).url, alt: '' }));
+    openPicture(el('img', { class: 'page-large', src: pictures.get(target.dataset.image).url, alt: '' }));
   }
 
   // ---------- Images taken off the page ----------
@@ -508,9 +502,14 @@ export function createPage({ book: { images, words }, journalId, value, onchange
         button('Put it back', () => {
           const lines = readLines(sheet);
           edit({ from: endOf(lines), to: endOf(lines) }, [{ image: id }]);
+          const next = item.nextElementSibling ?? item.previousElementSibling;
           item.remove();
+          if (next) next.querySelector('button').focus();
+          else {
+            close(); // first, or the notice would go with it
+            placesFor(id).at(-1)?.querySelector('.page-open')?.focus(); // the button that led here is gone too
+          }
           notify('Put back at the end of the page.');
-          if (!list.childElementCount) close();
         }));
       return item;
     }));
@@ -532,6 +531,12 @@ export function createPage({ book: { images, words }, journalId, value, onchange
   }
 
   // ---------- Writing ----------
+
+  // Browsers show the ring of a text field after a click as well. Here it is for who came with Tab.
+  sheet.addEventListener('keyup', ({ key }) => { if (key === 'Tab') sheet.classList.add('is-reached'); });
+  for (const type of ['blur', 'pointerdown', 'input']) {
+    sheet.addEventListener(type, () => sheet.classList.remove('is-reached'));
+  }
 
   document.execCommand('defaultParagraphSeparator', false, 'p');
 
@@ -674,6 +679,24 @@ export function createPage({ book: { images, words }, journalId, value, onchange
   });
   sheet.addEventListener('dragleave', () => sheet.classList.remove('is-over'));
 
+  // A file let go beside the sheet is meant for it too; the browser would open it in place of the site.
+  // Whatever takes files itself, as the screenshots of a trade do, has answered before this.
+  function onoutside(event) {
+    if (event.type === 'dragleave') {
+      if (!event.relatedTarget) sheet.classList.remove('is-over'); // out of the window
+      return;
+    }
+    const isOurs = !event.defaultPrevented && hasFiles(event);
+    const isTaken = isOurs && !isVisitor() && !document.querySelector('dialog[open]');
+    if (isOurs) event.preventDefault();
+    if (!sheet.contains(event.target)) sheet.classList.toggle('is-over', isTaken && event.type === 'dragover');
+    if (!isOurs) return;
+    if (!isTaken) event.dataTransfer.dropEffect = 'none';
+    else if (event.type === 'drop') take(readData(event.dataTransfer));
+  }
+  const OUTSIDE = ['dragover', 'dragleave', 'drop'];
+  for (const type of OUTSIDE) document.addEventListener(type, onoutside);
+
   function placeUnder({ clientX, clientY }) {
     const range = document.caretRangeFromPoint?.(clientX, clientY);
     const spot = range ? { node: range.startContainer, offset: range.startOffset } : null;
@@ -718,7 +741,7 @@ export function createPage({ book: { images, words }, journalId, value, onchange
     else sheet.removeAttribute('tabindex');
   };
   let forget = () => {};
-  const ready = load().catch((error) => notify(error.message, { error: true })).then(() => {
+  const ready = load().catch((error) => notify(sayable(error), { error: true })).then(() => {
     if (gone) return;
     draw(toLines(JSON.parse(shown)));
     drawn = true;
@@ -727,19 +750,21 @@ export function createPage({ book: { images, words }, journalId, value, onchange
     forget = onAccount(allow);
   });
 
+  /**
+   * What was pasted or dropped elsewhere on the day. It goes where the cursor was left, or else at the
+   * end, and the focus stays where it is.
+   */
+  async function take(brought) {
+    await ready;
+    if (gone) return;
+    const taken = await takeIn(brought, whereNow(), { atEnd: !readSelection() && !resume, focus: false });
+    if (taken && !gone) notify(taken === 'images' ? 'Added to the page.' : 'Pasted on the page.');
+  }
+
   return {
     node,
     ready,
-    /**
-     * What was pasted elsewhere on the day. It goes where the cursor was left, or else at the end, and
-     * the focus stays where it is.
-     */
-    async take(brought) {
-      await ready;
-      if (gone) return;
-      const taken = await takeIn(brought, whereNow(), { atEnd: !readSelection() && !resume, focus: false });
-      if (taken && !gone) notify(taken === 'images' ? 'Added to the page.' : 'Pasted on the page.');
-    },
+    take,
     /** What is on the sheet, as it is stored. */
     value: blocksNow,
     /**
@@ -790,6 +815,7 @@ export function createPage({ book: { images, words }, journalId, value, onchange
       gone = true;
       forget();
       document.removeEventListener('keydown', onkeydown);
+      for (const type of OUTSIDE) document.removeEventListener(type, onoutside);
       for (const { url } of pictures.values()) URL.revokeObjectURL(url);
     },
   };

@@ -2,7 +2,7 @@
 // It is a courtesy only: the store and the server refuse a visitor's writing by themselves.
 
 import { isVisitor } from '../data/whose.js';
-import { notify } from '../ui.js';
+import { notify } from '../app/ui.js';
 
 // The sections, and what they lay over the page: see [data-gated] in calendar.js and gallery.js.
 const PLACE = '.shell-main, [data-gated]';
@@ -24,10 +24,16 @@ function gated(event) {
   return target.closest(ONLY_LOOKING) ? null : target.closest(CONTROLS);
 }
 
+// What begins something new is carried on with once its visitor is signed in. Anything else would touch
+// a record, and those on the page may be others by then.
+const isBeginning = (control) => control?.matches('button') && /^(add new|add (an )?(expense|income)|create journal)\b/i
+  .test(control.textContent.trim());
+
 let asking = null; // one popup, however many events one gesture makes
-function ask() {
+function ask(control) {
   asking ??= import('./door.js')
     .then(({ openDoor }) => openDoor())
+    .then((isIn) => { if (isIn && isBeginning(control) && control.isConnected && !isVisitor()) control.click(); })
     .catch((error) => {
       console.error('AEVUM: signing in could not be opened.', error);
       notify('Signing in could not be opened. Check the connection and try again.', { error: true });
@@ -53,7 +59,7 @@ function onclick(event) {
   if (!control) return;
   stop(event);
   if (isPage(control) && !getSelection().isCollapsed) return; // the end of selecting some words
-  ask();
+  ask(control);
 }
 
 // Tab must lead through and out again, so only a key that would change something counts. Those
@@ -74,6 +80,7 @@ function onkeydown(event) {
 
 function onedit(event) {
   if (!isInside(event)) return;
+  if (event.type !== 'drop' && elementOf(event).closest('[data-browse]')) return; // words to look for, which nothing stores
   stop(event);
   ask();
 }

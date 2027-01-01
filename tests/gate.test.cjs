@@ -1,38 +1,16 @@
 // What a visitor may touch: node tests/gate.test.cjs [words of a name]
 // Accounts are on, at an address that does not exist, and the popup is replaced by a counter.
-// Needs Playwright, which only the tests use.
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const http = require('node:http');
-const path = require('node:path');
-const { chromium } = require('playwright');
+const { NOWHERE, at, newContext, script, expect, run } = require('./helpers/web.cjs');
+const { arrived, sheet } = require('./helpers/days.cjs');
 
-const ROOT = path.join(__dirname, '..');
-const TYPES = {
-  '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2',
-};
 const DOOR = `
   window.opened = 0;
-  export function openDoor() { window.opened += 1; return new Promise((resolve) => { window.shut = () => resolve(false); }); }
+  export function openDoor() { window.opened += 1; return new Promise((resolve) => { window.shut = (isIn = false) => resolve(isIn); }); }
   export const accountLink = () => document.createElement('span');
 `;
 const config = (url) => `export const SUPABASE = { url: '${url}', key: 'x' };`;
-const script = (body) => (route) => route.fulfill({ contentType: 'text/javascript', body });
-
-const server = http.createServer((request, response) => {
-  const name = new URL(request.url, 'http://x').pathname;
-  const file = path.join(ROOT, name === '/' ? 'index.html' : name);
-  fs.readFile(file, (error, body) => {
-    response.writeHead(error ? 404 : 200, { 'content-type': TYPES[path.extname(file)] ?? 'text/plain' });
-    response.end(error ? '' : body);
-  });
-});
-
-let browser;
-let address;
-let contexts = [];
-
 /** Runs in the page: fills the store with a day, its trade, three images and a payment. */
 async function seed() {
   const { images, journals, tags, trades, transactions } = await import('/js/data/store.js');
@@ -62,30 +40,24 @@ const contents = (page) => page.evaluate(async () => {
   return JSON.stringify([days, parts, await tags.list(), await transactions.list()]);
 });
 
-async function open(hash, { account = null, size = [1440, 900], ...options } = {}) {
-  const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, ...options });
-  contexts.push(context);
-  context.setDefaultTimeout(8000);
-  await context.route('**/blank', (route) => route.fulfill({ contentType: 'text/html', body: '<title>blank</title>' }));
-  await context.route('https://accounts.invalid/**', (route) => route.fulfill({ status: 503, body: '{}' }));
+async function open(hash, { account = null, ...options } = {}) {
+  const context = await newContext(options);
+  await context.route(`${NOWHERE}/**`, (route) => route.fulfill({ status: 503, body: '{}' }));
   let url = '';
   await context.route(/\/js\/config\.js$/, (route) => script(config(url))(route));
   await context.route(/\/js\/account\/door\.js$/, script(DOOR));
   const page = await context.newPage();
-  await page.goto(`${address}blank`);
+  await page.goto(at('blank'));
   if (account) {
-    url = 'https://accounts.invalid';
+    url = NOWHERE;
     await page.evaluate((who) => localStorage.setItem('aevum-account', JSON.stringify(who)), account);
     await page.reload();
   }
   await page.evaluate(seed);
-  url = 'https://accounts.invalid';
+  url = NOWHERE;
 
-  page.errors = [];
-  page.on('pageerror', (error) => page.errors.push(String(error)));
-  page.on('console', (message) => message.type() === 'error' && page.errors.push(message.text()));
-  await page.goto(address + hash);
-  await page.waitForFunction(() => document.activeElement?.matches('.shell-main'));
+  await page.goto(at(hash));
+  await arrived(page);
   await page.evaluate(async () => {
     const { startGate } = await import('/js/account/gate.js');
     startGate();
@@ -105,6 +77,7 @@ const count = async (page) => {
 async function opens(page, what, work, wanted = 1) {
   const before = await count(page);
   await work();
+  if (wanted) await page.waitForFunction((least) => window.opened >= least, before + wanted).catch(() => {}); // counted below
   assert.equal(await count(page) - before, wanted, what);
   await page.evaluate(() => window.shut?.());
   await page.waitForTimeout(0);
@@ -116,7 +89,6 @@ const go = async (page, hash, wanted) => {
   await page.waitForSelector(wanted);
 };
 const dayReady = (page) => page.waitForSelector('.page-open img');
-const sheet = (page) => page.getByRole('textbox', { name: 'Journal page' });
 
 // Handed over as the browser does. type: 'paste', 'dragover' or 'drop'
 const hand = (page, type, selector) => page.$eval(selector, (node, kind) => {
@@ -133,6 +105,17 @@ const tests = {
   async 'a visitor looks round all four pages without being asked'() {
     const page = await open('#journal');
     const before = await contents(page);
+    await quietly(page, 'the search', async () => {
+      const words = page.getByRole('searchbox');
+      await words.click();
+      await page.keyboard.type('sold');
+      await page.getByText('1 of 1 entry').waitFor();
+      await page.keyboard.press('Control+A');
+      await page.keyboard.press('Backspace');
+      assert.equal(await words.inputValue(), '');
+      await page.getByRole('button', { name: 'Filter', exact: true }).click();
+      await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    });
     await quietly(page, 'the journal', async () => {
       await page.click('.journal-card[data-id]');
       await dayReady(page);
@@ -317,6 +300,7 @@ const tests = {
   },
 
   async 'signed in, nothing is in the way'() {
+    expect(/status of 503/); // the account is asked whether it is still there, and nothing answers
     const page = await open('#journal/2026-12-10', { account: { id: 'x', email: 'a@b.c' } });
     await dayReady(page);
     await quietly(page, 'working', async () => {
@@ -332,6 +316,29 @@ const tests = {
     for (const text of ['Then sold at noon', '"missed":"None"', '"sessions":["London"]']) assert(kept.includes(text), text);
   },
 
+  async 'what was asked for is carried on with after signing in, and nothing else is'() {
+    for (const [hash, press, then] of [
+      ['#journal', '.journal-add', 'dialog .journal-create'], ['#backtest', '.journal-add', '.page-sheet[contenteditable="true"]'],
+      ['#expenses', 'text=ADD EXPENSE', 'dialog .ui-field'], ['#journal/2026-12-10', 'text=/^Delete this journal/', null],
+    ]) {
+      for (const isIn of [false, true]) {
+        const page = await open(hash);
+        await page.click(press);
+        await page.waitForFunction(() => window.opened === 1);
+        await page.evaluate(async (yes) => {
+          if (yes) (await import('/js/data/whose.js')).setAccount({ id: 'z', email: 'a@b.c' });
+          window.shut(yes);
+        }, isIn);
+        if (isIn && then) await page.waitForSelector(then);
+        else {
+          await page.waitForTimeout(400);
+          assert.equal(await page.locator('dialog').count(), 0, `${hash} ${isIn}`);
+        }
+        assert.equal(await count(page), 1);
+      }
+    }
+  },
+
   async 'signing in on an open page frees it at once'() {
     const page = await open('#journal');
     await page.evaluate(async () => (await import('/js/data/whose.js')).setAccount({ id: 'y', email: 'a@b.c' }));
@@ -343,26 +350,4 @@ const tests = {
   },
 };
 
-(async () => {
-  const words = process.argv.slice(2).join(' ').toLowerCase().split(/\s+/);
-  const chosen = Object.entries(tests).filter(([name]) => words.every((word) => name.toLowerCase().includes(word)));
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  address = `http://127.0.0.1:${server.address().port}/`;
-  browser = await chromium.launch();
-  let failed = 0;
-  for (const [name, run] of chosen) {
-    try {
-      await run();
-      console.log(`ok    ${name}`);
-    } catch (error) {
-      failed++;
-      console.log(`FAIL  ${name}\n      ${error.stack.split('\n').slice(0, 14).join('\n      ')}`);
-    }
-    await Promise.all(contexts.map((context) => context.close()));
-    contexts = [];
-  }
-  await browser.close();
-  server.close();
-  console.log(chosen.length === 0 ? 'no test has that in its name' : failed ? `${failed} failed` : 'all passed');
-  process.exitCode = failed || !chosen.length ? 1 : 0;
-})();
+run(tests);

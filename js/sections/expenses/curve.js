@@ -3,13 +3,14 @@
 
 import { dayNumber, addDays, formatDate } from '../../data/dates.js';
 import { formatMoney, shortMoney } from '../../data/money.js';
-import { el } from '../../ui.js';
+import { el } from '../../app/ui.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const EDGE = { top: 14, right: 10, bottom: 30 };
 const LETTER = 9; // px, a wide one of the amounts
 const DATE_ROOM = 96; // px for one date under the line
 const MOST_DATES = 6; // steps between them
+const PAPER = [680, 260]; // px, across an upright page
 
 function svg(name, attributes = {}, ...children) {
   const node = document.createElementNS(SVG, name);
@@ -183,8 +184,18 @@ export function createCurve() {
   // Spreading a long list into Math.max would overflow the stack.
   const minmax = (list) => list.reduce(([low, high], one) => [Math.min(low, one), Math.max(high, one)], [Infinity, -Infinity]);
 
+  // On paper the screen's own drawing would be shrunk, and its words with it.
+  let printing = false;
+  function onprint({ type }) {
+    printing = type === 'beforeprint';
+    [width, height] = printing ? PAPER : [field.clientWidth, field.clientHeight];
+    draw();
+  }
+  const PRINTS = ['beforeprint', 'afterprint'];
+  for (const type of PRINTS) addEventListener(type, onprint);
+
   const watch = new ResizeObserver(() => {
-    if (field.clientWidth === width && field.clientHeight === height) return;
+    if (printing || (field.clientWidth === width && field.clientHeight === height)) return;
     [width, height] = [field.clientWidth, field.clientHeight];
     draw();
   });
@@ -203,6 +214,9 @@ export function createCurve() {
       draw();
       say();
     },
-    destroy: () => watch.disconnect(),
+    destroy() {
+      watch.disconnect();
+      for (const type of PRINTS) removeEventListener(type, onprint);
+    },
   };
 }

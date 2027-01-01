@@ -1,61 +1,39 @@
-# Project notes
+# The entrance, the dashboard and the look
 
-What to know before changing AEVUM. How to run and test it is in the [README](../README.md).
+Which file does what is in [MAP.md](MAP.md); the sections and the data are in [PLATFORM.md](PLATFORM.md).
 
 ## Architecture
 
-A static site: one HTML page, plain CSS and JavaScript modules. No build step, framework or server code of its own; accounts are kept by Supabase. Vercel serves the files as they are; `.vercelignore` keeps `tests/` and `docs/` off the site.
+A static site: `index.html` with everything in it, `privacy.html` to read, plain CSS and JavaScript modules. No build step or framework. Accounts are kept by Supabase, and the only code on that side is the SQL in `supabase/`. Vercel serves the files as they are, with the headers in `vercel.json`, but not what `.vercelignore` names.
 
 The entrance is `<main class="scene">`: three canvases (`#far`, `#back`, `#front`) with the name and button as ordinary HTML between them. The dashboard is `<section id="dashboard">`, which lies behind the scene and starts hidden.
 
 ## Screen flow
 
-`js/screens.js` keeps the current screen on `<html data-screen>`. From the entrance to the dashboard it goes one way, once; a reload there starts again.
+`js/app/screens.js` keeps the current screen on `<html data-screen>`. From the entrance to the dashboard it goes one way, once; a reload there starts again.
 
 1. `entrance`: the tree is painted and leaves fall. The descent is prepared once the entrance has settled, and again after a repaint.
 2. `descending`: set by ENTER. The dashboard is unhidden as bare paper, the camera runs for 3.6 s, and the dashboard is revealed from 70% of the way.
 3. `dashboard`: the scene is hidden, the leaves stop, the canvases are emptied and focus moves to the dashboard.
-
-4. `leaving`: a card was pressed. `js/shell.js` prepares the page and `js/zoom.js` moves the camera into the card, 850 ms, with the page's writing already on it. Back turns it round.
+4. `leaving`: a card was pressed. `js/app/shell.js` prepares the page and `js/app/zoom.js` moves the camera into the card, 850 ms, with the page's writing already on it. Back turns it round.
 5. `section`: a page is shown. Its address is in the hash, so it can be reloaded, linked and left with Back. Opening such an address skips the entrance.
 
-- With reduced motion a card gives a 350 ms fade.
-- With reduced motion there is a still picture and a 350 ms fade instead of the descent.
+- With reduced motion the entrance is a still picture, and the descent and the zoom are 350 ms fades.
 - If the descent fails or stalls, the scene fades out and the dashboard appears anyway.
 - If the dashboard cannot be built, the visitor stays at the entrance.
 - A press before the scripts load is remembered in `data-pressed` on the button.
 
-## Modules
-
-| Module | Does | Used by |
-| --- | --- | --- |
-| `js/main.js` | Measures, has the art painted, drifts the layers with the mouse | `index.html` |
-| `js/layout.js` | `computeLayout(w, h)`: where everything sits | `main.js` |
-| `js/motion.js` | The wind and the falling leaves | `main.js` |
-| `js/screens.js` | Moves between the screens | `main.js` |
-| `js/descent.js` | The camera and the sheets it passes | `screens.js`, loaded with `import()` |
-| `js/router.js` | Reads and sets the address | `screens.js`, `shell.js` |
-| `js/zoom.js` | From a card into its page | `screens.js` |
-| `js/shell.js` | Header and frame of every page | `screens.js`, loaded with `import()` |
-| `js/marks.js` | The brushed arrow and the letters of the name | dashboard, shell, sections |
-| `js/ui.js` | Buttons, fields, dialogs, notices, states | the sections |
-| `js/sections/`, `js/data/` | See [PLATFORM.md](PLATFORM.md) | |
-| `js/dashboard.js` | Header and four cards; the list is `SECTIONS` | `screens.js`, loaded with `import()` |
-| `js/art/tree.js` | `paintTree`, `paintFoot`, `paintSpray`, `finish` | `main.js`, `descent.js`, `passing.js` |
-| `js/art/passing.js` | `paintBranches`, `paintBands`, `scatterLeaves` | `descent.js` |
-| `js/art/leaf.js` | `createLeafSprites`, `createLargeLeaf`, `seeded` | `main.js`, `tree.js`, `passing.js` |
-
-### Interfaces
+## Interfaces
 
 - `createMotion({ back, front, layout, tree, sprites, reduced })` returns `{ start, stop }`.
-- `createScreens({ scene, landing })` returns `{ repainted }`, to be called after each painting. `landing` is `{ painted, art(), hold(), close() }`, described in `screens.js`.
+- `createScreens({ scene, landing })` returns `{ repainted }`, to be called after each painting. `landing` is `{ painted, art(), hold(), close() }`, described in `js/app/screens.js`.
 - `createDescent({ scene, layout, sprites })` returns `{ prepare, play, stop, seek, dispose, duration }`. `prepare()` paints the sheets a little at a time and returns a promise; `play({ onReveal })` paints whatever is left, runs the descent and returns a promise; `seek(ms)` shows a single moment.
 - The painters the descent uses (`paintFoot`, `paintSpray` and those in `passing.js`) are generators, so the page gets its turn between strokes. `finish(steps)` runs one to its end at once.
-- `createDashboard(root)` returns `{ reveal }`. `reveal({ instant })` returns a promise and is safe to call twice.
+- `createDashboard(root, { onpress })` returns `{ reveal }`; its cards are the list `SECTIONS`. `reveal({ instant })` returns a promise and is safe to call twice.
 
 ## Design system
 
-- **Colours**, in `styles.css`: `--paper` `#f2ece0`, `--ink` `#16130f`, `--crimson-deep` `#6f1216`. On the dashboard, crimson is only for the arrow of a chosen card.
+- **Colours**, `--paper`, `--ink` and `--crimson-deep` in `styles.css`; those of sheets, lines and results at the top of `css/ui.css`. On the dashboard, crimson is only for the arrow of a chosen card.
 - **Paper**: `--paper-image`, made of inline SVG tiles and gradients. Both screens use it in the same box, so one fades into the other without a seam.
 - **Type**: Kaisei Tokumin 400, served from `fonts/`, with Mincho and Georgia as fallbacks. The file holds Latin letters only. The letters of the name are spaced pair by pair. Sizes on the dashboard are in `rem`, so they follow the visitor's text size.
 - **Movement**: `--settle` is the shared easing.
@@ -65,18 +43,8 @@ The entrance is `<main class="scene">`: three canvases (`#far`, `#back`, `#front
 ## Conventions
 
 - Size artwork from `layout.unit`, never from raw pixels. In CSS use `var(--vh)`, not `vh`.
-- The clear area for the name is in both `layout.js` and the defaults in `styles.css`; keep them the same.
+- The clear area for the name is in both `js/entrance/layout.js` and the defaults in `styles.css`; keep them the same.
 - Artwork is decoration: if it fails, log it as `AEVUM: ...` and leave the page usable.
 - Every movement needs a reduced-motion answer.
 - Paint once, then only move. Free a canvas by setting its size to 0.
 - Comments say why, in plain English.
-
-## Status
-
-- Built: entrance, descent, dashboard, the zoom into a card, Journal, Backtesting, Calendar and Expenses with trading performance.
-- Refinement is a placeholder on purpose; jay has larger plans for it.
-- Records live in a database in the browser (IndexedDB), which is what the pages read and write. Signed in, that database is the account's and is kept the same as Supabase: [ACCOUNTS.md](ACCOUNTS.md). Visitors can browse and change nothing.
-
-## Known issues
-
-- Tested only in Chromium, with phone sizes emulated. Not tested on Safari, Firefox or real phones.

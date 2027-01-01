@@ -1,26 +1,7 @@
 // Trades, tags, lists and screenshots, as the visitor uses them: node tests/trades.test.cjs
-// Needs Playwright. With SHOTS=/some/folder it also leaves pictures there.
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const http = require('node:http');
-const path = require('node:path');
-const { chromium } = require('playwright');
-
-const ROOT = path.join(__dirname, '..');
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
-const server = http.createServer((request, response) => {
-  const name = new URL(request.url, 'http://x').pathname;
-  if (name === '/js/config.js') { // no accounts: everything stays in the browser
-    response.writeHead(200, { 'content-type': 'text/javascript' });
-    response.end("export const SUPABASE = { url: '', key: '' };");
-    return;
-  }
-  fs.readFile(path.join(ROOT, name), (error, body) => {
-    response.writeHead(error ? 404 : 200, { 'content-type': TYPES[path.extname(name)] ?? 'text/plain' });
-    response.end(error ? '' : body);
-  });
-});
+const { serve, at, newPage, expect, eventually, shot, run } = require('./helpers/web.cjs');
 
 const HARNESS = `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -28,16 +9,12 @@ const HARNESS = `<!doctype html><html lang="en"><meta charset="utf-8">
 <link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/css/shell.css"><link rel="stylesheet" href="/css/ui.css">
 <body><div class="shell"><div class="shell-sheet"><main class="shell-main" id="main"></main></div></div></body></html>`;
 
-let browser;
-let address;
-let problems = []; // console errors and exceptions, on any page
-let contexts = [];
-let expected = null; // a pattern for errors a test provokes on purpose
+serve({ pages: { '/harness': HARNESS } });
 
 async function visit(page) {
-  await page.goto(`${address}/harness`);
+  await page.goto(at('harness'));
   await page.evaluate(async () => {
-    const ui = await import('/js/ui.js');
+    const ui = await import('/js/app/ui.js');
     const parts = await Promise.all(['trades', 'gallery', 'tags', 'listfield', 'books'].map((name) => import(`/js/sections/journal/${name}.js`)));
     Object.assign(window, { store: await import('/js/data/store.js'), calls: [], ui }, ...parts);
     await Promise.all([ui.useStyles('trades'), document.fonts.ready]);
@@ -52,20 +29,7 @@ async function visit(page) {
   return page;
 }
 
-async function open(options = {}) {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options });
-  contexts.push(context);
-  await context.route('**/harness', (route) => route.fulfill({ contentType: 'text/html', body: HARNESS }));
-  const page = await context.newPage();
-  watch(page);
-  return visit(page);
-}
-
-function watch(page) {
-  page.on('console', (message) => message.type() === 'error' && problems.push(message.text()));
-  page.on('pageerror', (error) => problems.push(error.stack));
-}
-
+const open = async (options) => visit(await newPage(options));
 const openTrades = async (options) => {
   const page = await open(options);
   await page.evaluate(() => mount('createTrades'));
@@ -84,17 +48,6 @@ const addTrade = async (page) => {
 const details = (row) => row.locator('.trade-details > summary').click();
 const recorded = (page) => page.evaluate(() => recorded());
 const flush = (page) => page.evaluate(() => part.flush());
-const eventually = async (check) => {
-  for (let tries = 0; ; tries += 1) {
-    try {
-      return await check();
-    } catch (error) {
-      if (tries > 60) throw error;
-      await new Promise((resolve) => { setTimeout(resolve, 50); });
-    }
-  }
-};
-
 async function picture(page, name, width = 320, height = 200, colour = '#35593c') {
   const data = await page.evaluate(([w, h, fill]) => {
     const canvas = Object.assign(document.createElement('canvas'), { width: w, height: h });
@@ -117,10 +70,6 @@ const overflow = (page) => page.evaluate(() => {
   }).map((node) => node.className || node.localName);
   return { by: Math.max(0, sheet.scrollWidth - sheet.clientWidth), wide };
 });
-
-async function shoot(page, name) {
-  if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`) });
-}
 
 const tests = {
   async 'several trades in a day are written, kept after a reload, and deleted'() {
@@ -314,7 +263,6 @@ const tests = {
     await row.getByLabel('Instrument').fill('NQ');
     await flush(page);
     const other = await page.context().newPage();
-    watch(other);
     await visit(other);
     await row.getByLabel('Notes', { exact: true }).focus();
     await page.keyboard.type('Mine');
@@ -335,7 +283,6 @@ const tests = {
     const page = await openTrades();
     await page.evaluate(async () => store.trades.create((await day()).id, { setup: 'First lnog\nSecond\nThird' }));
     const other = await page.context().newPage();
-    watch(other);
     await visit(other);
     await other.evaluate(() => mount('createTrades'));
     for (const each of [page, other]) await each.locator('.trade-toggle').click();
@@ -468,7 +415,7 @@ const tests = {
     await dialog.getByRole('button', { name: 'Earlier' }).press('Enter');
     await dialog.getByText('Premarket 1 of 3').waitFor();
     assert.deepEqual(ofKind(await list(), 'premarket'), [b, a, c]);
-    await shoot(page, 'preview-1440');
+    await shot(page, 'preview-1440');
     await dialog.getByRole('button', { name: 'Previous' }).click(); // round to the last, the exit
     assert.equal(await dialog.getByLabel('Kind', { exact: true }).inputValue(), 'exit');
     await dialog.getByLabel('Kind', { exact: true }).selectOption('post-trade');
@@ -506,12 +453,15 @@ const tests = {
     await page.waitForFunction(() => [...document.querySelectorAll('.gallery-image')].every((img) => img.src));
     const left = await page.evaluate(async () => {
       const src = [...document.querySelectorAll('.gallery-image')].map((img) => img.src);
+      const alive = async () => (await Promise.all(src.map((url) => new Promise((resolve) => {
+        Object.assign(new Image(), { onload: () => resolve(1), onerror: () => resolve(0), src: url });
+      })))).reduce((sum, n) => sum + n, 0);
+      const before = await alive();
       part.destroy();
-      const alive = await Promise.all(src.map((url) => fetch(url).then(() => 1, () => 0)));
-      return alive.reduce((sum, n) => sum + n, 0);
+      return [before === src.length && before > 0, await alive()];
     });
-    assert.equal(left, 0);
-    expected = /ERR_FILE_NOT_FOUND/;
+    assert.deepEqual(left, [true, 0]);
+    expect(/ERR_FILE_NOT_FOUND/);
   },
 
   async 'images of a trade are its own, and go with it'() {
@@ -579,7 +529,7 @@ const tests = {
   async 'the parts work together on the page of a day'() {
     const page = await open();
     const id = await page.evaluate(async () => (await day()).id);
-    await page.goto(`${address}/index.html#journal/2026-12-10`);
+    await page.goto(at('index.html#journal/2026-12-10'));
     await page.getByRole('button', { name: 'Add trade' }).click();
     await page.locator('.trade-row').getByLabel('Instrument').pressSequentially('NQ');
     await page.locator('.trade-row').getByLabel('Realized P&L').pressSequentially('350');
@@ -591,7 +541,7 @@ const tests = {
     await page.evaluate(() => { location.hash = '#journal/2026-12-10'; });
     await page.locator('.trade-toggle').scrollIntoViewIfNeeded();
     await page.waitForTimeout(600);
-    await shoot(page, 'page-1440');
+    await shot(page, 'page-1440');
     assert.equal(await page.getByRole('textbox', { name: 'Journal page' }).count(), 1);
     assert.equal(await page.getByRole('heading', { name: 'Done for the day?' }).count(), 1);
   },
@@ -614,7 +564,7 @@ const tests = {
         window.first = first.id;
       });
       await eventually(async () => assert.equal(await page.locator('.trade-row').count(), 4));
-      await shoot(page, `rows-${width}`);
+      await shot(page, `rows-${width}`);
       await page.locator('.trade-toggle').first().click();
       const row = page.locator('.trade-row').first();
       await row.locator('input[type=file]').setInputFiles([await picture(page, 'a.png', 1600, 900), await picture(page, 'b.png', 900, 1600, '#8e1b1f')]);
@@ -622,13 +572,13 @@ const tests = {
       await row.getByLabel('Kind of').selectOption('exit');
       await row.locator('input[type=file]').setInputFiles([await picture(page, 'c.png', 1600, 900)]);
       await flush(page);
-      await shoot(page, `form-${width}`);
+      await shot(page, `form-${width}`);
       assert.deepEqual(await overflow(page), { by: 0, wide: [] }, `${width}`);
       await row.getByRole('button', { name: 'Choose tags' }).click();
       await row.locator('.gallery-add').scrollIntoViewIfNeeded();
       await eventually(async () => assert.ok(await row.locator('.gallery-image').first().evaluate((img) => img.naturalWidth > 0)));
       await page.waitForTimeout(150);
-      await shoot(page, `form-end-${width}`);
+      await shot(page, `form-end-${width}`);
       assert.deepEqual(await overflow(page), { by: 0, wide: [] }, `${width} with tags`);
       if (touch) {
         const small = await page.locator('.trade-day button:visible, .trade-day input:visible, .trade-day select:visible')
@@ -638,35 +588,52 @@ const tests = {
       await row.locator('.gallery-thumb').first().click();
       await page.locator('.gallery-large').waitFor();
       await page.waitForTimeout(450);
-      await shoot(page, `preview-${width}`);
+      await shot(page, `preview-${width}`);
       assert.deepEqual(await overflow(page), { by: 0, wide: [] }, `${width} preview`);
     }
   },
+
+  async 'what cannot be stored is there again on the same trade, marked, and never in the record'() {
+    const page = await openTrades();
+    const long = 'x'.repeat(20001);
+    const row = await addTrade(page);
+    await row.getByLabel('Entry', { exact: true }).fill('20000');
+    await flush(page);
+    await row.getByLabel('Entry', { exact: true }).fill('bad');
+    await row.getByLabel('Mistakes', { exact: true }).fill(long);
+    await row.getByLabel('Setup').fill('AMD');
+    const again = async () => {
+      await page.evaluate(async () => { const old = part; await old.flush(); old.destroy(); await mount('createTrades'); });
+      await page.locator('.trade-row.is-wrong').waitFor(); // also before it is opened
+      await page.locator('.trade-toggle').click();
+    };
+    await again();
+    const entry = page.getByLabel('Entry', { exact: true });
+    assert.ok(await entry.isVisible(), 'not folded away');
+    assert.equal(await entry.inputValue(), 'bad');
+    assert.equal(await entry.getAttribute('aria-invalid'), 'true');
+    assert.equal(await page.getByLabel('Mistakes', { exact: true }).inputValue(), long);
+    await page.getByText('Mistakes is too long').waitFor();
+    const now = async () => (await recorded(page)).map((t) => [t.entry, t.mistakes, t.setup]);
+    assert.deepEqual(await now(), [['20000', '', 'AMD']]);
+    // And after a reload, until each is put right.
+    await visit(page);
+    await page.evaluate(() => mount('createTrades'));
+    await page.locator('.trade-row.is-wrong .trade-toggle').click();
+    assert.equal(await entry.inputValue(), 'bad');
+    await entry.fill('20,001');
+    await page.getByLabel('Mistakes', { exact: true }).fill('Short');
+    await flush(page);
+    assert.deepEqual(await now(), [['20001', 'Short', 'AMD']]);
+    assert.equal(await page.locator('.trade-row.is-wrong').count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('aevum-drafts')), null);
+    // A deleted trade takes them with it.
+    await entry.fill('bad');
+    await page.getByRole('button', { name: 'Delete trade' }).click();
+    await page.locator('dialog').getByRole('button', { name: 'Delete trade' }).click();
+    await page.getByText('No trades recorded.').waitFor();
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('aevum-drafts')), null);
+  },
 };
 
-(async () => {
-  await new Promise((resolve) => { server.listen(0, 'localhost', resolve); });
-  address = `http://localhost:${server.address().port}`;
-  browser = await chromium.launch();
-  let failed = 0;
-  const only = process.argv[2];
-  for (const [name, test] of Object.entries(tests)) {
-    if (only && !name.includes(only)) continue;
-    problems = [];
-    expected = null;
-    try {
-      await test();
-      assert.deepEqual(problems.filter((text) => !expected?.test(text)), [], 'errors in the console');
-      console.log(`ok    ${name}`);
-    } catch (error) {
-      failed += 1;
-      console.log(`FAIL  ${name}\n${error.stack}\n${problems.join('\n')}`);
-    }
-    await Promise.all(contexts.map((made) => made.close()));
-    contexts = [];
-  }
-  await browser.close();
-  server.close();
-  console.log(failed ? `${failed} failed` : 'All passed');
-  process.exitCode = failed ? 1 : 0;
-})();
+run(tests);
