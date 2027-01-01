@@ -2,9 +2,13 @@
 // and forgets everything once a page is drawn anew. Each step is the whole page as text, which is small
 // beside one image; the images themselves stay in the store.
 
+import { weave } from '../../account/merge.js';
+import { follow, pad } from './lines.js';
+
 const PAUSE = 1000; // ms; writing on after a longer one is a step of its own
 const MOST = 300; // steps
 const MOST_TEXT = 4000000; // letters in all of them
+const LONGEST = 200; // ms for putting someone else's change into them; the oldest are given up after that
 
 /** A state is { page, cursor }: the lines as JSON, and the place of the cursor or null. */
 export function createHistory(lines) {
@@ -63,20 +67,28 @@ export function createHistory(lines) {
 
     /** The page as it is now, without a step: something fell away by itself. */
     amend(next) { now = { ...now, page: JSON.stringify(next) }; },
-    /** Someone else's lines came in at the end. They are in every state, so that no undo takes them out. */
-    extend(change, next) {
-      const longer = ({ page, cursor }) => ({ page: JSON.stringify(change(JSON.parse(page))), cursor });
-      past = past.map(longer);
-      future = future.map(longer);
-      now = { page: JSON.stringify(next), cursor: now.cursor };
-      last.kind = null;
-    },
-    /** Someone else changed the page itself. An undo across that would take their writing back. */
-    reset(next) {
-      past = [];
-      future = [];
-      now = { page: JSON.stringify(next), cursor: null };
-      last.kind = null;
+    /**
+     * Someone else changed the page, which is now as `next`. Their change is put into every state, so that
+     * an undo only ever takes back what was written here.
+     */
+    join(next) {
+      const was = JSON.parse(now.page);
+      const until = performance.now() + LONGEST;
+      const joined = (states) => {
+        const out = [];
+        for (const { page, cursor } of states.slice().reverse()) { // the nearest first
+          if (performance.now() > until) break;
+          const lines = JSON.parse(page);
+          const woven = weave(was, lines, next, { yielding: true });
+          const state = pad(woven.lines, cursor && follow(cursor, lines, woven));
+          out.unshift({ page: JSON.stringify(state.lines), cursor: state.cursor });
+        }
+        return out;
+      };
+      past = joined(past);
+      future = joined(future);
+      now = { page: JSON.stringify(next), cursor: now.cursor && follow(now.cursor, was, weave(was, was, next)) };
+      trim();
     },
   };
 }

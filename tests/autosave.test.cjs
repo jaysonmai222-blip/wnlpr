@@ -147,6 +147,69 @@ const tests = {
     assert.equal((await saves(page)).at(-1).value, 'x');
     assert.equal(await page.evaluate(() => states.at(-1)), 'saved');
   },
+
+  async 'what others store is put into a followed text, and what is sent says what it was written on'() {
+    const page = await open();
+    await page.evaluate(async () => {
+      const { createAutosave } = await import('/js/sections/journal/autosave.js');
+      const control = document.body.appendChild(document.createElement('textarea'));
+      window.sent = [];
+      window.answer = null; // what the store makes of it, if not what it was sent
+      window.slow = 0;
+      window.followed = createAutosave({
+        async save(patch, seen) {
+          sent.push([patch.missed, seen.missed]);
+          if (slow) await new Promise((resolve) => { setTimeout(resolve, slow); });
+          if (broken) throw new Error('No room');
+          return { missed: answer ?? patch.missed };
+        },
+      });
+      followed.bind({ control, setError() {} }, 'missed', { value: 'one\ntwo' });
+      control.focus();
+      window.write = (text) => {
+        control.setRangeText(text, control.selectionStart, control.selectionEnd, 'end');
+        control.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      };
+      window.field = control;
+      control.setSelectionRange(7, 7);
+    });
+    const now = () => page.evaluate(() => [field.value, field.selectionStart]);
+    const last = () => page.evaluate(() => sent.at(-1));
+
+    // Before it is sent.
+    await page.evaluate(() => { write(' a'); followed.take({ missed: 'ONE\nnew\ntwo' }); });
+    assert.deepEqual(await now(), ['ONE\nnew\ntwo a', 13]);
+    await page.clock.runFor(600);
+    assert.deepEqual(await last(), ['ONE\nnew\ntwo a', 'ONE\nnew\ntwo']);
+
+    // The store answers with more than was sent, while the typing goes on.
+    await page.evaluate(() => { slow = 300; answer = 'ONE\ntwo ab'; write('b'); });
+    await page.clock.runFor(600);
+    await page.evaluate(() => write('c'));
+    await page.evaluate(() => followed.take({ missed: 'read before it was stored' })); // not to be shown
+    await page.clock.runFor(300);
+    assert.deepEqual(await now(), ['ONE\ntwo abc', 11]);
+    await page.evaluate(() => { answer = null; });
+    await page.clock.runFor(1000);
+    assert.deepEqual(await last(), ['ONE\ntwo abc', 'ONE\ntwo ab']);
+    assert.deepEqual(await now(), ['ONE\ntwo abc', 11]);
+
+    // A save that fails: the base stays, until something else is shown.
+    await page.evaluate(() => { slow = 0; broken = true; write('d'); });
+    await page.clock.runFor(600);
+    await page.evaluate(() => { followed.take({ missed: 'two abc\nend' }); broken = false; });
+    assert.deepEqual(await now(), ['two abcd\nend', 8]);
+    await page.clock.runFor(600);
+    assert.deepEqual(await last(), ['two abcd\nend', 'two abc\nend']);
+
+    // The line someone is on gives way only once they have stopped; an older reading never counts.
+    assert.equal(await page.evaluate(() => followed.take({ missed: 'old' }, followed.edition - 1)), false);
+    await page.evaluate(() => followed.take({ missed: 'two ABCD\nend' }));
+    await page.clock.runFor(1000);
+    assert.deepEqual(await now(), ['two abcd\nend', 8]);
+    await page.clock.runFor(4000);
+    assert.deepEqual(await now(), ['two ABCD\nend', 8]);
+  },
 };
 
 (async () => {

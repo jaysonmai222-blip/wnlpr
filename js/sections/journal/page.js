@@ -4,19 +4,19 @@
 // Writing itself is left to the browser. Whatever touches an image, and every paste, is worked out
 // on the page's lines (lines.js) and drawn, and undo is our own (history.js).
 
-import { joinPages } from '../../account/merge.js';
+import { weave } from '../../account/merge.js';
 import { backtestBook, journalBook } from '../../data/store.js';
 import { isVisitor, onAccount } from '../../data/whose.js';
 import { button, el, notify, openDialog, useStyles } from '../../ui.js';
+import { STILL } from './autosave.js';
 import { meansWords, readData, sayLeftOut } from './clipboard.js';
 import { createHistory } from './history.js';
-import { endOf, isBefore, pad, replace, slice, toBlocks, toLines } from './lines.js';
+import { endOf, follow, isBefore, pad, replace, slice, toBlocks, toLines } from './lines.js';
 
 useStyles('page');
 
 const PAUSE = 500; // ms after the last keystroke
 const REGRET = 12000; // ms in which a removed image can be put back where it was
-const STILL = 4000; // ms without a keystroke, after which the page may be drawn anew
 const DAY = 86400000;
 const KEPT = 30; // days that an image is kept after it was first found to be on no page
 
@@ -130,6 +130,9 @@ export function createPage({ book: { images, words }, journalId, value, onchange
   let used = new Set(value.map(({ image }) => image)); // the images on the page, as far as they are stored
   const pictures = new Map(); // image id -> { image, url }, also of those taken off the page
   const seen = new Set(used); // everything that has been on this sheet
+  const asked = new Set(); // images of others that were looked for in the store
+  let fetching = null;
+  let drawn = false; // with its images
   const pending = new Map(); // id of an image still being added -> its promise
   const failed = new Set(); // ids that came to nothing
   const busy = new Set(); // promises of what is on its way to the store
@@ -236,6 +239,32 @@ export function createPage({ book: { images, words }, journalId, value, onchange
     settle();
   }
 
+  /**
+   * Only what is different, so that the cursor and the line it is in stay as they are. False if the browser
+   * has made something else of the lines, and everything was drawn anew.
+   */
+  function redraw(mine, { lines, from }) {
+    const old = [...sheet.childNodes].filter((each) => each.nodeName !== 'FIGURE' || each.dataset.image); // without removed ones
+    if (old.length !== mine.length || !old.every((each) => isFigure(each) || isBlock(each))) {
+      draw(lines);
+      return false;
+    }
+    const stays = new Set(from);
+    old.forEach((each, i) => { if (!stays.has(i)) each.remove(); });
+    let last = null;
+    lines.forEach((line, i) => {
+      const each = old[from[i]] ?? (typeof line === 'string' ? paragraph(line) : figure(line.image));
+      if (from[i] < 0) {
+        if (last) last.after(each);
+        else sheet.prepend(each);
+      }
+      last = each;
+    });
+    if (resume) resume = pad(lines, follow(resume, mine, { lines, from })).cursor;
+    settle();
+    return true;
+  }
+
   // ---------- Where things go ----------
 
   const isWriting = () => document.hasFocus() && sheet.contains(document.activeElement);
@@ -263,12 +292,13 @@ export function createPage({ book: { images, words }, journalId, value, onchange
     return readSelection() ?? { lines, from: at, to: at };
   }
 
-  function placeCursor({ line, offset }) {
+  function placeCursor({ line, offset }, { scroll = true } = {}) {
     const block = sheet.children[Math.min(line, sheet.children.length - 1)];
     if (isFigure(block)) return;
     const text = block.firstChild;
     if (text?.nodeType === Node.TEXT_NODE) getSelection().collapse(text, Math.min(offset, text.length));
     else getSelection().collapse(block, 0);
+    if (!scroll) return;
     const box = getSelection().getRangeAt(0).getBoundingClientRect();
     const { top, bottom } = box.height ? box : block.getBoundingClientRect();
     if (top < 0 || bottom > innerHeight) block.scrollIntoView({ block: 'center' });
@@ -276,6 +306,7 @@ export function createPage({ book: { images, words }, journalId, value, onchange
 
   /** Puts lines in place of what stands between two places, as one step. */
   function edit({ from, to }, put, { focus = isWriting(), before = readCursor() } = {}) {
+    typed = Date.now();
     const next = replace(readLines(sheet), from, to, put);
     const selected = readSelection();
     draw(next.lines);
@@ -690,6 +721,7 @@ export function createPage({ book: { images, words }, journalId, value, onchange
   const ready = load().catch((error) => notify(error.message, { error: true })).then(() => {
     if (gone) return;
     draw(toLines(JSON.parse(shown)));
+    drawn = true;
     allow();
     countRemoved();
     forget = onAccount(allow);
@@ -708,34 +740,34 @@ export function createPage({ book: { images, words }, journalId, value, onchange
       const taken = await takeIn(brought, whereNow(), { atEnd: !readSelection() && !resume, focus: false });
       if (taken && !gone) notify(taken === 'images' ? 'Added to the page.' : 'Pasted on the page.');
     },
-    /** From another tab or another device. Resolves to true once all of it is on the sheet. */
-    async set(blocks) {
-      const next = JSON.stringify(blocks);
-      if (next === shown) return true;
-      if (pending.size) return false;
-      const before = shown;
-      await load();
-      if (gone || pending.size || shown !== before) return false; // written on meanwhile; asked again once that is stored
-      if (isWriting() && (composing || Date.now() - typed < STILL)) {
-        // In the middle of a sentence nothing may move, so only what is new is put at the end.
-        const extra = toLines(joinPages(blocksNow(), blocks).slice(blocksNow().length));
-        if (extra.length) {
-          sheet.append(...extra.map((line) => (typeof line === 'string' ? paragraph(line) : figure(line.image))));
-          for (const { image } of extra) if (image) used.add(image);
-          settle();
-          history.extend((lines) => pad([...lines, ...extra]).lines, readLines(sheet));
-        }
-        changed();
-        return true;
+    /** What is on the sheet, as it is stored. */
+    value: blocksNow,
+    /**
+     * From another tab or another device, what became of base, the stored page that this one was written on.
+     * Only those lines change. Returns false if it has to wait: no word is cut and no line that is being
+     * written is taken away.
+     */
+    keepUp(base, blocks) {
+      if (gone) return true;
+      if (!drawn || pending.size || composing) return false;
+      if (blocks.some(({ image }) => image && !pictures.has(image) && !asked.has(image))) {
+        for (const { image } of blocks) if (image) asked.add(image);
+        fetching = load().catch(() => {}).then(() => { fetching = null; }); // shown as missing if it fails
       }
-      const cursor = readCursor();
-      shown = next;
-      used = new Set(blocks.flatMap(({ image }) => image ?? []));
+      if (fetching) return false;
+      const mine = readLines(sheet);
+      const linesOf = (page) => (page.length ? pad(toLines(page)).lines : []);
+      const woven = weave(base.length ? linesOf(base) : [''], mine, linesOf(blocks));
+      const place = sheet.contains(document.activeElement) ? readSelection()?.to : null;
+      const stays = place && woven.from.includes(place.line);
+      if (place && !stays && Date.now() - typed < STILL) return false;
+      const inPlace = redraw(mine, woven);
+      if (place && !(stays && inPlace)) placeCursor(pad(woven.lines, follow(place, mine, woven)).cursor, { scroll: false });
+      history.join(readLines(sheet));
+      shown = JSON.stringify(blocksNow());
+      used = new Set(blocksNow().flatMap(({ image }) => image ?? []));
       for (const id of used) seen.add(id);
-      draw(toLines(blocks));
-      history.reset(readLines(sheet));
       countRemoved();
-      if (cursor) placeCursor(cursor);
       return true;
     },
     /** Images whose bytes have come in since the page was drawn. */

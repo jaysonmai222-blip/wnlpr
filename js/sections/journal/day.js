@@ -125,14 +125,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     }
   }
 
-  let seen = first.page; // the stored page that the sheet has taken in
-  const autosave = createAutosave({
-    async save(patch) {
-      await journals.update(id, patch, { seen });
-      if (patch.page) seen = patch.page; // more may have been stored: the sheet has not shown it yet
-    },
-    onState,
-  });
+  const autosave = createAutosave({ save: (patch, seen) => journals.update(id, patch, { seen }), onState });
 
   // ---------- Fields ----------
 
@@ -161,15 +154,11 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     return own;
   }
 
-  const long = (label, path, options) => bound(label, textarea({ ...options }), path);
+  // Texts and lists that another tab or device may be writing on too.
+  const long = (label, path, options) => autosave.bind(field(label, textarea({ ...options })), path, { value: first[path] });
 
   function listed(part, key) {
-    let known = JSON.stringify(first[key]);
-    held.push((record) => {
-      const next = JSON.stringify(record[key]);
-      if (next !== known) part.set(record[key]);
-      known = next;
-    });
+    autosave.list(key, first[key], part.set);
     return part.node;
   }
 
@@ -190,9 +179,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     value: blocks,
     onchange: (next, pause) => autosave.set('page', next, pause),
   });
-  held.push(async (record) => {
-    if (record.page && await page.set(record.page)) seen = record.page;
-  });
+  autosave.hold('page', { base: blocks, value: page.value, take: page.keepUp });
 
   // ---------- The date ----------
 
@@ -284,6 +271,7 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     clearTimeout(timer);
     timer = 0;
     const mine = ++turn;
+    const { edition } = autosave;
     let next;
     let deals;
     try {
@@ -299,6 +287,10 @@ export function createDay({ book, journal: first, number = null, blocks, back, o
     }
     moved(next);
     showResult(deals);
+    if (!autosave.take(next, edition)) {
+      plan();
+      return;
+    }
     // While something is still on its way to the store, the page is newer than what was read.
     if (state === 'saved') for (const take of held) take(next);
   }
