@@ -1,6 +1,7 @@
 // A plain account of what trading costs and brings in, with its own records. The results of the Journal
 // are shown beside it (expenses/performance.js) and never counted in it: a day's result is not a payment.
 
+import { arrival, arrivalWords, onArrival } from '../data/arrival.js';
 import { formatDate, isDate, today } from '../data/dates.js';
 import { DataError } from '../data/errors.js';
 import { editMoney, formatMoney, parseMoney } from '../data/money.js';
@@ -189,9 +190,10 @@ function createTotals(className, names) {
     names.map((name, i) => el('div', {}, el('dt', {}, name), figures[i])));
   return {
     node,
-    fill(records) {
+    /** isKnown: false while some of them are not here yet. */
+    fill(records, isKnown = true) {
       const { spentCents, earnedCents, netCents } = totals(records);
-      const texts = [spentCents, earnedCents, netCents].map((cents) => formatMoney(cents));
+      const texts = [spentCents, earnedCents, netCents].map((cents) => (isKnown ? formatMoney(cents) : '–'));
       figures.forEach((figure, i) => { figure.textContent = texts[i]; });
       // One size for all three: the longest decides it.
       node.style.setProperty('--longest', Math.max(...texts.map((text) => text.length)));
@@ -201,6 +203,7 @@ function createTotals(className, names) {
 
 export function createSection({ body }) {
   let all = null; // newest first, as the store gives them
+  let standing = null; // whether they are all here: see arrival()
   let gone = false;
   let closeForm = null;
   const rows = new Map();
@@ -252,13 +255,14 @@ export function createSection({ body }) {
       el('div', { class: 'expenses-history-head' }, heading, count, toggle),
       filterBar, filtered.node, ledger, state));
   const problem = el('div');
+  const coming = el('p', { class: 'ui-text expenses-coming', role: 'status', hidden: true });
   const root = el('div', { class: 'expenses' },
     el('header', { class: 'expenses-head' },
       el('h1', { class: 'expenses-title' }, 'EXPENSES'),
       el('div', { class: 'ui-actions' },
         button('ADD EXPENSE', () => open('expense'), { kind: 'solid' }),
         button('ADD INCOME', () => open('income')))),
-    problem, account,
+    problem, coming, account,
     el('p', { class: 'expenses-aside' }, 'Journal results are not counted in the totals or the history.'));
 
   // ---------- Filters ----------
@@ -343,10 +347,14 @@ export function createSection({ body }) {
     if (order === 'oldest') shown.reverse();
     const entries = `${all.length.toLocaleString('en-US')} ${all.length === 1 ? 'entry' : 'entries'}`;
 
-    summary.fill(all);
-    filtered.fill(shown);
+    summary.fill(all, !standing);
+    const said = standing ? arrivalWords(standing, 'records') : '';
+    if (coming.textContent !== said) coming.textContent = said;
+    coming.hidden = !standing;
+    trading.node.hidden = Boolean(standing); // a curve of some of the days would be another curve
+    filtered.fill(shown, !standing);
     filtered.node.hidden = !isFiltered || !shown.length;
-    const text = isFiltered ? `${shown.length.toLocaleString('en-US')} of ${entries} shown` : entries;
+    const text = isFiltered ? `${shown.length.toLocaleString('en-US')} of ${entries} shown` : entries + (standing ? ' so far' : '');
     if (count.textContent !== text) count.textContent = text; // said aloud only when it is news
     count.hidden = !all.length;
     toggle.hidden = !all.length;
@@ -359,6 +367,7 @@ export function createSection({ body }) {
     ledger.hidden = !shown.length;
     if (shown.length) state.replaceChildren();
     else if (all.length) state.replaceChildren(emptyState('Nothing matches these filters.', null, button('Show everything', clearFilters)));
+    else if (standing) state.replaceChildren(); // said above
     else state.replaceChildren(emptyState('Nothing is written here yet.', 'Fees, subscriptions and payouts appear here once you add them.'));
   }
 
@@ -401,9 +410,10 @@ export function createSection({ body }) {
     try {
       do {
         again = false;
+        const now = await arrival(); // first, so that it is never ahead of the list
         const list = await transactions.list();
         if (gone) return;
-        all = list;
+        [all, standing] = [list, now];
         const known = new Set(all.map(({ id }) => id));
         for (const id of rows.keys()) if (!known.has(id)) rows.delete(id);
         problem.replaceChildren();
@@ -433,12 +443,14 @@ export function createSection({ body }) {
   Promise.all(['expenses', 'performance'].map(useStyles)).then(() => { root.style.visibility = ''; });
   body.append(root);
   const unsubscribe = subscribe(({ store }) => store === 'transactions' && refresh());
+  const stopArrival = onArrival(refresh);
   refresh();
 
   return {
     destroy() {
       gone = true;
       unsubscribe();
+      stopArrival();
       trading.destroy();
       closeForm?.();
       rows.clear();

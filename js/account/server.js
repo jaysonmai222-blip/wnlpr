@@ -3,12 +3,14 @@
 import { SUPABASE } from '../config.js';
 import { bookOf } from '../data/schema.js';
 import { account } from '../data/whose.js';
+import { checkRows } from './check.js';
 
 const WAIT = 30000; // ms for an answer
 const WAIT_IMAGE = 180000;
 const ROWS = 200; // read at a time; a journal's page can be long
+const FILES = 1000; // listed at a time
 
-/** code: 'offline', 'signed-out', 'day-taken', 'gone' or 'refused'. */
+/** code: 'offline', 'signed-out', 'day-taken', 'exists', 'gone', 'refused', or 'busy' for one image that had no luck. */
 export class ServerError extends Error {
   constructor(code, message, cause) {
     super(message, { cause });
@@ -45,11 +47,14 @@ export async function auth() {
 /** Whether the link that opened this page was one for a new password. */
 export const isRecovery = () => recovering;
 
-async function token() {
+/** refused: a token that the account no longer takes. By a slow clock it still seems good, so a new one is asked for. */
+async function token(refused) {
   const who = account?.id; // whom the request is for; somebody else may be signed in by the time there is an answer
   let answer;
   try {
-    answer = await (await auth()).getSession();
+    const client = await auth();
+    answer = await client.getSession();
+    if (refused && answer.data.session?.access_token === refused) answer = await client.refreshSession();
   } catch (error) {
     throw new ServerError('offline', 'The account cannot be reached right now.', error);
   }
@@ -61,12 +66,17 @@ async function token() {
   throw new ServerError('signed-out', 'Sign in again to carry on saving to your account.', error);
 }
 
-async function call(path, { headers, wait = WAIT, ...options } = {}) {
-  const bearer = await token();
+// Storage says it in words of its own, with another status.
+const isStale = (status, said) => status === 401 || said.statusCode === '401'
+  || (said.statusCode === '403' && /jwt|"exp"/i.test(said.message));
+
+async function call(path, options = {}, refused = null) {
+  const { headers, wait = WAIT, ...rest } = options;
+  const bearer = await token(refused);
   let response;
   try {
     response = await fetch(SUPABASE.url + path, {
-      ...options,
+      ...rest,
       headers: { apikey: SUPABASE.key, authorization: `Bearer ${bearer}`, ...headers },
       signal: AbortSignal.timeout?.(wait), // Safari before 16 has none
     });
@@ -77,9 +87,16 @@ async function call(path, { headers, wait = WAIT, ...options } = {}) {
   const said = await response.json().catch(() => ({}));
   const detail = new Error(`${response.status} ${said.code ?? said.error ?? ''} ${said.message ?? ''}`);
   if (said.code === '23505') throw new ServerError('day-taken', 'Another device has written about that day.', detail);
-  if (response.status === 401) throw new ServerError('signed-out', 'Sign in again to carry on saving to your account.', detail);
+  if (isStale(response.status, said)) {
+    if (!refused) return call(path, options, bearer); // once; if no new token is given, token() says who is signed out
+    throw new ServerError('refused', 'The account did not accept something.', detail);
+  }
   if (response.status === 409 || said.statusCode === '409') throw new ServerError('exists', 'It is there already.', detail);
   if (response.status === 404 || said.statusCode === '404') throw new ServerError('gone', 'It is not there.', detail);
+  // Said of one image, it need not be true of the next, or of the records.
+  if (response.status >= 500 && path.startsWith('/storage/')) {
+    throw new ServerError('busy', 'An image could not be sent or fetched just now.', detail);
+  }
   if (response.status >= 500 || response.status === 429) {
     throw new ServerError('offline', 'The account cannot be reached right now.', detail);
   }
@@ -88,16 +105,32 @@ async function call(path, { headers, wait = WAIT, ...options } = {}) {
 
 const JSON_BODY = { 'content-type': 'application/json' };
 
-/** Every row written after `rev`, in the order they were written. */
+/** The first rows written after `rev`, in the order they were written, and whether those were all. */
+export async function pullSome(rev, filter = '') {
+  const query = `select=store,id,data,device,rev&rev=gt.${rev}&order=rev&limit=${ROWS}${filter}`;
+  const got = await (await call(`/rest/v1/records?${query}`)).json();
+  return { rows: checkRows(got), isAll: got.length < ROWS };
+}
+
+/** Every one of them. */
 export async function pull(rev, filter = '') {
   const rows = [];
   for (;;) {
-    const from = rows.at(-1)?.rev ?? rev;
-    const query = `select=store,id,data,device,rev&rev=gt.${from}&order=rev&limit=${ROWS}${filter}`;
-    const got = await (await call(`/rest/v1/records?${query}`)).json();
-    rows.push(...got);
-    if (got.length < ROWS) return rows;
+    const got = await pullSome(rows.at(-1)?.rev ?? rev, filter);
+    rows.push(...got.rows);
+    if (got.isAll) return rows;
   }
+}
+
+/** The rev of what was written last. */
+export async function lastRev() {
+  const [last] = await (await call('/rest/v1/records?select=rev&order=rev.desc&limit=1')).json();
+  return last?.rev ?? 0;
+}
+
+/** Whether the account has the record, as of now. */
+export async function isKept(store, id) {
+  return (await pull(0, `&store=eq.${store}&id=eq.${encodeURIComponent(id)}`)).some((row) => row.data);
 }
 
 /** A day or a trade with all that belongs to it, whenever it was written. */
@@ -122,13 +155,29 @@ export async function push(device, changes) {
 
 const place = (id) => `${account.id}/${encodeURIComponent(id)}`;
 
+/** Resolves to false if it was there already. */
 export async function sendImage(id, bytes, type) {
   try {
     await call(`/storage/v1/object/images/${place(id)}`, {
       method: 'POST', headers: { 'content-type': type, 'cache-control': 'max-age=3600' }, body: bytes, wait: WAIT_IMAGE,
     });
+    return true;
   } catch (error) {
     if (error.code !== 'exists') throw error; // sent before, and the answer was lost
+    return false;
+  }
+}
+
+/** The ids of all images whose files the account has. */
+export async function listImages() {
+  const ids = new Set();
+  for (let offset = 0; ; offset += FILES) {
+    const got = await (await call('/storage/v1/object/list/images', {
+      method: 'POST', headers: JSON_BODY,
+      body: JSON.stringify({ prefix: account.id, limit: FILES, offset, sortBy: { column: 'name', order: 'asc' } }),
+    })).json();
+    for (const { name } of got) ids.add(name);
+    if (got.length < FILES) return ids;
   }
 }
 
