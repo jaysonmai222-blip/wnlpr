@@ -8,6 +8,9 @@ Contracts between the parts that sign people in. How the records themselves are 
 - `js/account/gate.js`: `startGate()` listens once, on the document, and opens the popup when a visitor touches something in a section that would change anything. What is only looking around is marked `data-browse`; a dialog that a section lays over the page needs `data-gated` on its body.
 - `js/account/session.js`: signing up, in and out. `js/account/sync.js`: keeps the browser and the account the same. `js/account/server.js`: every request.
 - `js/account/standing.js`: what the headers say when the account is out of reach: at once for a dead session, after 5 minutes for unsent changes, after 1 for something refused.
+- `js/data/arrival.js`: `arrival()` is null once all of an account's records have come into this browser. Until then no page may show an empty state or a total as a fact.
+- `js/account/check.js`: a row that cannot be read stays at the account and is passed over here.
+- `vercel.json` sends the security headers. Its policy names the inline scripts of `index.html` by their hash and the address in `js/config.js`; whoever changes either changes it too, and `tests/platform.test.cjs` fails until then.
 
 A project made before there were backtests needs `supabase/backtests.sql` once, before the site that writes them goes live; the same goes for `supabase/settings.sql` and the starting balance.
 

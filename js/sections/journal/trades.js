@@ -93,21 +93,20 @@ function createRow(record, { book, sessionsId, onRemove }) {
 
   function createPanel() {
     const fields = new Map(); // key -> { control, parse, text, base }; base is the text last known to be stored
-    let tagsWaiting = null;
 
     const state = el('p', { class: 'trade-state', role: 'status' });
     const retry = button('Try again', () => form.flush(), { kind: 'quiet', hidden: true });
 
     form = createAutosave({
-      async save(patch) {
-        if (gone) return; // deleted while this was waiting
-        const stored = await trades.update(id, patch);
+      async save(patch, seen) {
+        if (gone) return null; // deleted while this was waiting
+        const stored = await trades.update(id, patch, { seen });
         for (const key of Object.keys(patch)) {
           const entry = fields.get(key);
           if (entry && holds(entry, patch[key])) entry.base = entry.control.value;
         }
-        if (patch.tags && patch.tags === tagsWaiting) tagsWaiting = null;
         take(stored);
+        return stored; // the texts and tags take it from here
       },
       onState(name, error) {
         const words = {
@@ -150,7 +149,12 @@ function createRow(record, { book, sessionsId, onRemove }) {
     }
 
     const number_ = (key, label, options) => add(key, label, input({ inputMode: 'decimal' }), options);
-    const words = (key, label, props, options) => add(key, label, textarea(props), options);
+    // Texts, which another tab or device may be writing on too: see bind() in autosave.js.
+    const words = (key, label, props, options) => {
+      const made = form.bind(field(label, textarea(props), options), key, { parse: checked(key), value: known[key] });
+      made.control.addEventListener('blur', render);
+      return made;
+    };
 
     const direction = add('direction', 'Direction', select(DIRECTIONS));
     const pnl = add('pnlCents', book.words.pnl, input({ placeholder: 'Not recorded' }), // phones' number pads have no minus
@@ -199,11 +203,9 @@ function createRow(record, { book, sessionsId, onRemove }) {
 
     const picker = createTagPicker({
       value: known.tags,
-      onchange(tags) {
-        tagsWaiting = tags;
-        form.set('tags', tags);
-      },
+      onchange: (tags) => form.set('tags', tags),
     });
+    form.list('tags', known.tags, picker.set);
     const gallery = createGallery({ book, journalId, tradeId: id, title: 'Screenshots' });
 
     const group = (name, className, ...children) => {
@@ -269,7 +271,7 @@ function createRow(record, { book, sessionsId, onRemove }) {
           // Not where someone is writing, nor over something not stored yet.
           if (document.activeElement !== entry.control && entry.control.value === entry.base) write(entry, key);
         }
-        if (!tagsWaiting) picker.set(known.tags);
+        form.take(known);
         suggest();
       },
       pending: () => form.pending,

@@ -324,11 +324,32 @@ const tests = {
     });
     await eventually(async () => assert.equal(await row.getByLabel('Instrument').inputValue(), 'ES'));
     assert.equal(await row.getByLabel('Setup').inputValue(), 'PO3');
-    assert.equal(await row.getByLabel('Notes', { exact: true }).inputValue(), 'Mine');
+    await eventually(async () => assert.equal(await row.getByLabel('Notes', { exact: true }).inputValue(), 'Mine\nTheirs'));
     await row.locator('.tag-chip', { hasText: 'AMD' }).waitFor();
     await flush(page);
     const [trade] = await recorded(page);
-    assert.deepEqual([trade.instrument, trade.notes], ['ES', 'Mine']);
+    assert.deepEqual([trade.instrument, trade.notes], ['ES', 'Mine\nTheirs']);
+  },
+
+  async 'a text of a trade keeps what two tabs write in it'() {
+    const page = await openTrades();
+    await page.evaluate(async () => store.trades.create((await day()).id, { setup: 'First lnog\nSecond\nThird' }));
+    const other = await page.context().newPage();
+    watch(other);
+    await visit(other);
+    await other.evaluate(() => mount('createTrades'));
+    for (const each of [page, other]) await each.locator('.trade-toggle').click();
+    const [a, b] = [page, other].map((each) => each.getByLabel('Setup', { exact: true }));
+    await a.evaluate((node) => { node.focus(); node.setSelectionRange(17, 17); });
+    const typing = page.keyboard.type(' chance at the open because of news that came late', { delay: 75 });
+    await page.waitForTimeout(500);
+    await b.fill('First long\nSecond');
+    await typing;
+    const wanted = 'First long\nSecond chance at the open because of news that came late';
+    for (const field of [a, b]) await eventually(async () => assert.equal(await field.inputValue(), wanted));
+    assert.equal(await a.evaluate((node) => node.selectionStart), wanted.length);
+    await flush(page);
+    assert.equal((await recorded(page))[0].setup, wanted);
   },
 
   async 'a failed save says so and can be tried again'() {

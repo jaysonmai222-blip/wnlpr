@@ -257,10 +257,10 @@ const tests = {
       ['Win', '+$350.00', '0 trades', '', green],
       ['Loss', '−$200.00', '0 trades', '', red],
       ['Neutral', '$0.00', '0 trades', '', grey],
-      ['Win', '+$150.00', '3 trades', '1 trade without P&L', green],
+      ['Win', '+$999.00', '3 trades', '1 trade without P&L', green],
     ]);
     await card(page, 'Thursday, December 10, 2026, Unrecorded, P&L not recorded, 0 trades').waitFor();
-    assert.equal(await page.textContent('.journal-totals'), '5 entries+$300.00 realized');
+    assert.equal(await page.textContent('.journal-totals'), '5 entries+$1,149.00 realized');
     assert.deepEqual(page.errors, []);
   },
 
@@ -408,9 +408,23 @@ const tests = {
 
   async 'trades make the day, and the figure entered by hand is kept'() {
     const page = await open('#journal/2026-12-04', { days: MIXED });
+    // It counts until the last trade has a P&L, and can be changed meanwhile.
+    await page.getByText('This counts until every trade has a P&L. Then the trades’ sum does. Now: 1 trade without P&L.').waitFor();
+    await until(page, () => document.querySelector('.journal-result').textContent.startsWith('Win+$999.00'));
+    assert.equal(await money(page).inputValue(), '999');
+    await money(page).fill(''); // emptied to be typed anew: the field stays
     await page.getByText('Added up from 2 trades; 1 trade without P&L.').waitFor();
+    assert.equal(await money(page).isVisible(), true);
+    await money(page).fill('999');
+    await until(page, () => document.querySelector('.journal-result').textContent.startsWith('Win+$999.00'));
+    await inStore(page, async ({ journals, trades }) => {
+      const { id } = await journals.byDate('2026-12-04');
+      await trades.update((await trades.list(id))[2].id, { pnlCents: 0 });
+    });
+    await page.getByText('Added up from 3 trades.').waitFor();
     await page.getByText('You entered +$999.00 by hand. It is kept, but the trades count.').waitFor();
-    assert.equal(await money(page).isVisible(), false);
+    await money(page).blur();
+    await money(page).waitFor({ state: 'hidden' });
     await writable(page);
     await sheet(page).focus();
     await page.keyboard.type('Half a sen');

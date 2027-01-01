@@ -39,9 +39,10 @@ journals.list()                    -> all, newest date first, as summaries (belo
 journals.list({ trades: true })    -> the same, each with its `trades`, all read at one moment
 journals.get(id), journals.byDate(date)   -> journal or null
 journals.create({ date })          -> journal; rejects with code 'duplicate' and .id if the date is taken
-journals.update(id, patch)         -> merges into what is stored now; patch.premarket etc. merge by key
+journals.update(id, patch, { seen }?)  -> merges into what is stored now; patch.premarket etc. merge by key. seen holds, for a page, text or list
+                                      in the patch, the value it was written on; if that has changed since, the changes of both are kept, line by line
 journals.remove(id)                -> with its trades and images, in one transaction
-trades.list(journalId), trades.create(journalId, fields), trades.update(id, patch), trades.remove(id)
+trades.list(journalId), trades.create(journalId, fields), trades.update(id, patch, { seen }?), trades.remove(id)
 images.list({ journalId, tradeId? })      -> tradeId null means the journal's own; left out means all
 images.add({ journalId, tradeId, kind, file }), images.update(id, { kind, caption }), images.reorder(ids), images.remove(id)
 images.newId(), images.keep(image), images.removeUnused(journalId, ids, before)     // for the page; add takes an optional id
@@ -61,13 +62,14 @@ Records (`null` means not recorded, never zero):
 
 Rules, in `js/data/results.js` as pure functions, the only place they are worked out:
 
-- `dayResult(journal, trades)` -> `{ pnlCents, status, tradeCount, wins, losses, breakeven, unrecorded, source }`. If any trade has a realized P&L, the day is the sum of the trades (`source: 'trades'`). Otherwise it is the figure entered by hand (`'manual'`), or null (`null`). A sum of exactly zero while some trades have no P&L is null, not break-even.
+- `dayResult(journal, trades)` -> `{ pnlCents, status, tradeCount, wins, losses, breakeven, unrecorded, source }`. A figure typed for the day counts (`source: 'manual'`) until every trade has a P&L; then their sum does (`'trades'`). Without one, the trades recorded so far are added up; without either it is null. A sum of exactly zero while some trades have no P&L is null, not break-even.
 - `status`: `'win'` above zero, `'loss'` below, `'neutral'` at exactly zero, `'unrecorded'` when null.
 - A summary from `journals.list()` is the journal with `result: dayResult(...)` added.
 - `summarise(summaries, from?, to?)` -> `{ pnlCents (null if nothing is recorded), tradeCount, wins, losses, breakeven, winRate (of trades, 0 to 1, null without any won or lost), winningDays, losingDays, neutralDays, unrecordedDays, unrecordedTrades }`.
 - `totals(transactions)` -> `{ spentCents, earnedCents, netCents }`.
 - Hypothetical, missed and violation notes never affect a figure. Journal results never enter the totals of the expenses.
-- `realizedR(trade)` -> `{ r }` or `{ why: 'unfinished' | 'riskless' | 'contradictory' }`. No P&L is unfinished. A break-even is 0R if its risk is known. Otherwise the R written down, or else the one its prices give, as long as its sign agrees with the P&L.
-- `performance(days, { from, startCents })` -> the curve and figures of a period. A day counts once, with its `dayResult`, so days with a single typed P&L are in the curve; R comes from trades alone. `rewardToRisk` is the average R of the wins over that of the losses.
+- `realizedR(trade)` -> `{ r }` or `{ why: 'unfinished' | 'riskless' | 'contradictory' }`. No P&L is unfinished. A break-even is always 0R. Otherwise the R written down, or else the one its prices give, as long as its sign agrees with the P&L.
+- `doubtR(trade)` -> null or `{ why: 'different' | 'contradictory', written, worked, r }`: what to point out at the trade about its R.
+- `performance(days, { from, to, startCents })` -> the curve and figures of a period; `to` is today. Points also carry `equityCents`; `missing`, `missingBefore` and `laterDays` say what is left out. A day counts once, with its `dayResult`, so days with a single typed P&L are in the curve; R comes from trades alone. `rewardToRisk` is the average R of the wins over that of the losses.
 
 `js/data/money.js`: `parseMoney(text)` -> integer cents, null when empty, throws `DataError` otherwise, never through floating point; `formatMoney(cents, { sign })`; `editMoney(cents)` for an input. `js/data/dates.js`: `today()`, `isDate(text)`, `addMonths('YYYY-MM', n)`, `monthGrid('YYYY-MM')` -> weeks of 7 `{ date, inMonth }` from Sunday, `formatDate(date, style)`. Dates are local calendar days as text and never pass through UTC.
