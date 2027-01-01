@@ -100,10 +100,11 @@ function named(field) {
 
 const field = (blank, clean) => ({ blank: () => structuredClone(blank), clean });
 
-const text = (most) => field('', (value, name) => {
+// room: how many times the usual length is let through, see amend() in store.js.
+const text = (most) => field('', (value, name, room = 1) => {
   if (value === null) return '';
   if (typeof value !== 'string') throw invalid(name, `${named(name)} must be text.`);
-  if (value.length > most) {
+  if (value.length > most * room) {
     throw invalid(name, `${named(name)} is too long: ${most.toLocaleString('en-US')} characters at most.`);
   }
   return value;
@@ -152,9 +153,9 @@ const day = field(null, (value, name) => {
 
 // What was written on a day, in order: { text } and { image: id }. Null until something is, which
 // is also how days from before there was a page are told apart.
-const page = field(null, (value, name) => {
+const page = field(null, (value, name, room = 1) => {
   if (value === null) return null;
-  if (!Array.isArray(value) || value.length > PAGE_PARTS) throw invalid(name, 'The page is too long.');
+  if (!Array.isArray(value) || value.length > PAGE_PARTS * room) throw invalid(name, 'The page is too long.');
   let length = 0;
   const parts = value.map((part) => {
     if (typeof part?.image === 'string' && part.image && part.image.length <= SHORT) return { image: part.image };
@@ -162,7 +163,7 @@ const page = field(null, (value, name) => {
     length += part.text.length;
     return { text: part.text };
   });
-  if (length > PAGE) throw invalid(name, `The page is too long: ${PAGE.toLocaleString('en-US')} characters at most.`);
+  if (length > PAGE * room) throw invalid(name, `The page is too long: ${PAGE.toLocaleString('en-US')} characters at most.`);
   return parts;
 });
 
@@ -177,7 +178,7 @@ const oneOf = (choices, blank = null) => field(blank, (value, name) => {
 });
 
 const group = (fields) => ({
-  fields, blank: () => blank(fields), clean: (value, name) => clean(fields, value, `${name}.`),
+  fields, blank: () => blank(fields), clean: (value, name, room) => clean(fields, value, `${name}.`, room),
 });
 
 const short = text(SHORT);
@@ -249,7 +250,7 @@ function blank(fields) {
 }
 
 // The part of a record that was given, checked. Keys left undefined are as good as absent.
-export function clean(fields, given, path = '') {
+export function clean(fields, given, path = '', room = 1) {
   if (given === null || typeof given !== 'object' || Array.isArray(given)) {
     throw invalid(path.slice(0, -1) || null, 'Expected a set of fields.');
   }
@@ -257,7 +258,7 @@ export function clean(fields, given, path = '') {
   for (const key of Object.keys(given)) {
     if (given[key] === undefined) continue;
     if (!Object.hasOwn(fields, key)) throw invalid(path + key, `“${path + key}” cannot be set here.`);
-    out[key] = fields[key].clean(given[key], path + key);
+    out[key] = fields[key].clean(given[key], path + key, room);
   }
   return out;
 }

@@ -133,6 +133,33 @@ const goTo = async (page, hash) => {
   await until(page, () => !window.before?.isConnected && document.querySelector('.journal-day'));
   await writable(page);
 };
+// Two tabs on one day, with the text given on its page.
+async function twoTabs(text, fields = {}) {
+  const a = await open('#journal/2026-12-10', { days: [{ date: '2026-12-10', page: [{ text }], ...fields }] });
+  const b = await a.context().newPage();
+  b.errors = [];
+  b.on('pageerror', (error) => b.errors.push(String(error)));
+  await b.goto(`${address}#journal/2026-12-10`);
+  await arrived(b);
+  await Promise.all([writable(a), writable(b)]);
+  return [a, b];
+}
+/** The cursor at the end of the line that says this. */
+const inLine = async (page, text) => {
+  await sheet(page).focus();
+  await page.evaluate((words_) => {
+    const line = [...document.querySelectorAll('.page-sheet > p')].find((each) => each.textContent === words_);
+    getSelection().collapse(line.firstChild, words_.length);
+  }, text);
+};
+const holds = (page, text) => becomes(async () => words(await stored(page, '2026-12-10')).replaceAll('\n', '|'), text);
+/** What both tabs show and what is stored. */
+const same = async (text, ...pages) => {
+  for (const page of pages) await becomes(() => drawn(page), text);
+  await holds(pages[0], text);
+  for (const page of pages) assert.equal(await drawn(page), text);
+};
+const ENTERED = 'Bias long|Entry at the open because of the sweep and then up again all day|End';
 const allDecoded = (page, n) => until(page, (wanted) => {
   const all = [...document.querySelectorAll('.page-sheet figure img')];
   return all.length === wanted && all.every((img) => img.naturalWidth === 300);
@@ -773,7 +800,7 @@ const tests = {
     const page = await charted();
     const elsewhere = (add) => inStore(page, async ({ journals }, line) => {
       const day = await journals.byDate('2026-12-10');
-      await journals.update(day.id, { page: [...day.page, { image: 'far-away' }, { text: line }] }, { seen: day.page });
+      await journals.update(day.id, { page: [...day.page, { image: 'far-away' }, { text: line }] }, { seen: { page: day.page } });
     }, add);
     await page.keyboard.type(' mine');
     await stands(page, '2026-12-10', 'First line|[image]|after chart mine');
@@ -791,6 +818,199 @@ const tests = {
     await page.waitForTimeout(200);
     assert.equal(await drawn(page), 'All theirs');
     assert.deepEqual(page.errors, []);
+  },
+
+  // ---------- Two tabs on one day ----------
+
+  async 'a correction and a deletion in another tab come in while someone is typing'() {
+    const [a, b] = await twoTabs('Bias lnog\nEntry\nOld idea\nEnd');
+    await inLine(a, 'Entry');
+    const typing = a.keyboard.type(' at the open because of the sweep and then up again all day', { delay: 70 });
+    typing.catch(() => {}); // awaited below, unless something fails before
+    await a.waitForTimeout(600);
+    await inLine(b, 'Bias lnog');
+    await keys(b, 'Shift+Home');
+    await b.keyboard.type('Bias long');
+    await inLine(b, 'Old idea');
+    await keys(b, 'Shift+Home', 'Backspace', 'Backspace');
+    await becomes(async () => /^Bias long\|Entry at.*\|End$/.test(await drawn(a)), true);
+    assert.notEqual(await drawn(a), ENTERED, 'it only came after the typing');
+    await typing;
+    await same(ENTERED, a, b);
+    await a.keyboard.type('!'); // still where the writing was
+    await same(ENTERED.replace('day', 'day!'), a, b);
+    assert.deepEqual([a.errors, b.errors], [[], []]);
+  },
+
+  async 'a line that two tabs are writing on stays once from each'() {
+    const [a, b] = await twoTabs('Plan\nEntry\nEnd');
+    await Promise.all([inLine(a, 'Entry'), inLine(b, 'Entry')]);
+    await Promise.all([a.keyboard.type(' long after the sweep of the lows', { delay: 75 }),
+      b.keyboard.type(' short under the open of the week', { delay: 90 })]);
+    const both = ['Entry long after the sweep of the lows', 'Entry short under the open of the week'];
+    await becomes(async () => [...(await drawn(a)).split('|')].sort().join('|'), ['End', 'Plan', ...both].sort().join('|'));
+    await same(await drawn(a), a, b);
+    await a.keyboard.type(' A');
+    await b.keyboard.type(' B');
+    await becomes(async () => (await drawn(a)).split('|').sort().join('|'),
+      ['End', 'Plan', `${both[0]} A`, `${both[1]} B`].sort().join('|'));
+    await same(await drawn(a), a, b);
+    assert.deepEqual([a.errors, b.errors], [[], []]);
+  },
+
+  async 'the line someone is on is not changed under them, only once they have stopped'() {
+    const [a, b] = await twoTabs('Plan\nEntry');
+    await inLine(a, 'Entry');
+    await a.keyboard.type(' lnog');
+    await same('Plan|Entry lnog', a, b);
+    await inLine(b, 'Entry lnog');
+    await keys(b, 'Shift+Home');
+    await b.keyboard.type('Entry long');
+    await holds(a, 'Plan|Entry long');
+    await a.waitForTimeout(700);
+    assert.equal(await drawn(a), 'Plan|Entry lnog');
+    await same('Plan|Entry long', a, b);
+    await a.keyboard.type(' too'); // at the end of it, as before
+    await same('Plan|Entry long too', a, b);
+  },
+
+  async 'an image that another tab puts in comes while someone is typing'() {
+    const [a, b] = await twoTabs('Plan\nEntry');
+    await inLine(a, 'Entry');
+    const typing = a.keyboard.type(' at the open because of the sweep and then up', { delay: 80 });
+    typing.catch(() => {}); // awaited below, unless something fails before
+    await inLine(b, 'Plan');
+    await paste(b, { image: [300, 120] });
+    await until(a, () => document.querySelector('.page-sheet figure img')?.naturalWidth === 300);
+    await typing;
+    await same('Plan|[image]||Entry at the open because of the sweep and then up', a, b);
+    // And one put in on each side.
+    await paste(a, { image: [300, 120] });
+    await inLine(b, 'Plan');
+    await b.keyboard.type(' B');
+    const drawnNow = 'Plan B|[image]||Entry at the open because of the sweep and then up|[image]';
+    await becomes(async () => (await drawn(a)).replace(/\|$/, ''), drawnNow);
+    await becomes(async () => (await drawn(b)).replace(/\|$/, ''), drawnNow);
+    await Promise.all([allDecoded(a, 2), allDecoded(b, 2)]);
+    assert.equal(new Set(await idsOn(a, '2026-12-10')).size, 2);
+    assert.deepEqual([a.errors, b.errors], [[], []]);
+  },
+
+  async 'an undo takes back only what was written in this tab'() {
+    const [a, b] = await twoTabs('Plan\nEntry\nEnd');
+    await inLine(a, 'Entry');
+    await a.keyboard.type(' one two');
+    await same('Plan|Entry one two|End', a, b);
+    await inLine(b, 'Plan');
+    await b.keyboard.type(' B');
+    await inLine(b, 'End');
+    await keys(b, 'Shift+Home', 'Backspace', 'Backspace');
+    await same('Plan B|Entry one two', a, b);
+    await inLine(b, 'Plan B'); // off the line that is about to change
+    await keys(a, 'Control+z');
+    await same('Plan B|Entry one ', a, b);
+    await keys(a, 'Control+z', 'Control+z', 'Control+z');
+    await same('Plan B|Entry', a, b);
+    await keys(a, 'Control+y', 'Control+y', 'Control+y');
+    await same('Plan B|Entry one two', a, b);
+    await a.keyboard.type('!');
+    await same('Plan B|Entry one two!', a, b);
+  },
+
+  async 'a save that fails is tried again on what has been written elsewhere meanwhile'() {
+    const [a, b] = await twoTabs('Plan\nEntry\nEnd');
+    await a.evaluate(() => {
+      const { put } = IDBObjectStore.prototype;
+      IDBObjectStore.prototype.put = () => { throw new DOMException('', 'QuotaExceededError'); };
+      window.mend = () => { IDBObjectStore.prototype.put = put; };
+    });
+    await inLine(a, 'Entry');
+    await a.keyboard.type(' mine');
+    await pill(a, 'error');
+    await inLine(b, 'Plan');
+    await b.keyboard.type(' theirs');
+    await inLine(b, 'End');
+    await keys(b, 'Shift+Home', 'Backspace', 'Backspace');
+    await becomes(() => drawn(a), 'Plan theirs|Entry mine');
+    await pill(a, 'error');
+    await a.evaluate(() => window.mend());
+    await a.getByRole('button', { name: 'Try again' }).click();
+    await same('Plan theirs|Entry mine', a, b);
+  },
+
+  async 'a word being composed is left alone until it is finished'() {
+    const [a, b] = await twoTabs('Plan\nEntry');
+    await inLine(a, 'Entry');
+    const ime = await a.context().newCDPSession(a);
+    await ime.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
+    await inLine(b, 'Plan');
+    await b.keyboard.type(' B');
+    await holds(a, 'Plan B|Entryに');
+    await a.waitForTimeout(700);
+    assert.equal(await drawn(a), 'Plan|Entryに');
+    await ime.send('Input.insertText', { text: '日本' });
+    await same('Plan B|Entry日本', a, b);
+  },
+
+  async 'a text under More keeps what two tabs write in it, and so do the lists'() {
+    const [a, b] = await twoTabs('Plan', { missed: 'First lnog\nSecond\nThird', sessions: ['Asia'] });
+    const box = (page) => control(page, 'Missed opportunities');
+    const caret = (page, at) => box(page).evaluate((node, place) => { node.focus(); node.setSelectionRange(place, place); }, at);
+    await caret(a, 17); // after Second
+    const typing = a.keyboard.type(' chance at the open because of news that came late', { delay: 75 });
+    typing.catch(() => {}); // awaited below, unless something fails before
+    await a.waitForTimeout(500);
+    await box(b).fill('First long\nSecond');
+    await until(a, () => document.activeElement.value.startsWith('First long'));
+    assert.doesNotMatch(await box(a).inputValue(), /late/);
+    await typing;
+    const wanted = 'First long\nSecond chance at the open because of news that came late';
+    const all = async (text) => {
+      for (const page of [a, b]) await becomes(() => box(page).inputValue(), text);
+      await becomes(async () => (await stored(a, '2026-12-10')).missed, text);
+    };
+    await all(wanted);
+    assert.equal(await box(a).evaluate((node) => node.selectionStart), wanted.length);
+    // The same line in both.
+    await Promise.all([caret(a, 10), caret(b, 10)]);
+    await Promise.all([a.keyboard.type(' from A', { delay: 30 }), b.keyboard.type(' from B', { delay: 30 })]);
+    await becomes(async () => (await box(a).inputValue()).split('\n').sort().join('|'),
+      `First long from A|First long from B|${wanted.split('\n')[1]}`);
+    await all(await box(a).inputValue());
+
+    await Promise.all([a.getByRole('button', { name: 'London' }).click(), b.getByRole('button', { name: 'Asia' }).click()]);
+    await becomes(async () => (await stored(a, '2026-12-10')).sessions.join(), 'London');
+    for (const page of [a, b]) await until(page, () => [...document.querySelectorAll('.tag-chip[aria-pressed="true"]')].map((chip) => chip.textContent).join() === 'London');
+    assert.deepEqual([a.errors, b.errors], [[], []]);
+  },
+
+  async 'two tabs typing at random end with every word once, and the same in both'() {
+    let seed = 7;
+    const random = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+    const names = ['Alpha', 'Bravo', 'Carol', 'Delta', 'Eagle', 'Fancy'];
+    const [a, b] = await twoTabs(names.join('\n'));
+    const words_ = [];
+    const typist = async (page, mark, own) => {
+      for (let i = 0; i < 9; i += 1) {
+        const word = `${mark}${i}`;
+        const line = own[random(own.length)]; // each on lines of their own
+        const at = (await page.$$eval('.page-sheet > p', (all, name) => all.findIndex((each) => each.textContent.startsWith(name)), line));
+        words_.push(word);
+        await page.evaluate((i_) => getSelection().selectAllChildren(document.querySelectorAll('.page-sheet > p')[i_]), at);
+        await keys(page, 'ArrowRight');
+        if (random(4) === 0) await keys(page, 'Enter');
+        await page.keyboard.type(` ${word} and more`, { delay: 10 + random(40) });
+        await page.waitForTimeout(random(700));
+      }
+    };
+    await Promise.all([typist(a, 'x', ['Alpha', 'Carol', 'Eagle']), typist(b, 'y', ['Bravo', 'Delta', 'Fancy'])]);
+    await until(a, () => document.querySelector('.journal-save').dataset.state !== 'saving');
+    await a.waitForTimeout(1500);
+    const end = await drawn(a);
+    await same(end, a, b);
+    for (const word of [...words_, ...names]) assert.equal(end.split(new RegExp(`\\b${word}\\b`)).length - 1, 1, `${word} in ${end}`);
+    assert.equal(end.match(/and more/g).length, words_.length, end);
+    assert.deepEqual([a.errors, b.errors], [[], []]);
   },
 
   async 'a word composed in another script is one step'() {
