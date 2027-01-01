@@ -6,7 +6,7 @@ const isText = (line) => typeof line === 'string';
 const lengthOf = (line) => (isText(line) ? line.length : 1);
 
 export const isBefore = (a, b) => a.line < b.line || (a.line === b.line && a.offset < b.offset);
-export const startOf = () => ({ line: 0, offset: 0 });
+const startOf = () => ({ line: 0, offset: 0 });
 export const endOf = (lines) => ({ line: lines.length - 1, offset: lengthOf(lines.at(-1)) });
 
 export const toLines = (blocks) => blocks.flatMap(({ text, image }) => (image ? [{ image }] : text.split('\n')));
@@ -39,7 +39,7 @@ function join(a, b) {
   return [...a.slice(0, -1), a.at(-1) + b[0], ...b.slice(1)];
 }
 
-/** Where a place on lines is after weave() (js/account/merge.js) made `next` of them. */
+/** Where a place on lines is after weave() (js/data/merge.js) made `next` of them. */
 export function follow({ line, offset }, lines, { lines: next, from }) {
   const at = from.indexOf(line);
   if (at >= 0) return { line: at, offset };

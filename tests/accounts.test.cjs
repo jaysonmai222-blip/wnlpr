@@ -1,19 +1,16 @@
 // Accounts and two devices, against a real Supabase on this computer:
-//   tests/supabase.sh && node tests/accounts.test.cjs ['part of a test name']
-// Needs Playwright, which only the tests use. Never speaks to the real project.
+//   tests/supabase.sh && node tests/accounts.test.cjs [words of a name]
+// Never speaks to the real project.
 
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
-const path = require('node:path');
-const { chromium } = require('playwright');
+const { serve, newContext, script, expect, shot, wait, becomes, run } = require('./helpers/web.cjs');
 
-const ROOT = path.join(__dirname, '..');
 const SITE = 'http://localhost:8787'; // known to the sign-in service, so that its links lead here
 const PASSWORD = 'correct horse battery';
-const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.woff2': 'font/woff2' };
 
 // The public key of the stack that tests/supabase.sh starts.
 const KEY = (() => {
@@ -25,11 +22,13 @@ const KEY = (() => {
 
 // ---------- The site, with Supabase behind it ----------
 
-const ports = { rest: 3001, storage: 5000, auth: 9998, atOnce: 9998, byMail: 9999 };
-let accountsOn = true;
+const ports = { rest: 3001, storage: 5000, atOnce: 9998, byMail: 9999 };
+// Sent along by the browsers of the tests where a new address has to be confirmed by mail.
+const BY_MAIL = { extraHTTPHeaders: { 'x-sign-in': 'by-mail' } };
 
 function passOn(request, response, port, url) {
-  const onward = http.request({ host: '127.0.0.1', port, path: url, method: request.method, headers: request.headers }, (answer) => {
+  // A connection of its own each time: one kept from before may just be closed at the other end.
+  const onward = http.request({ host: '127.0.0.1', port, path: url, method: request.method, headers: request.headers, agent: false }, (answer) => {
     response.writeHead(answer.statusCode, answer.headers);
     answer.pipe(response);
   });
@@ -37,26 +36,17 @@ function passOn(request, response, port, url) {
   request.pipe(onward);
 }
 
-const server = http.createServer((request, response) => {
-  const [, service, rest] = /^\/(auth|rest|storage)\/v1(\/.*)$/.exec(request.url) ?? [];
-  if (service) {
-    passOn(request, response, ports[service], rest);
-    return;
-  }
-  const name = new URL(request.url, SITE).pathname;
-  const answer = (type, body) => {
-    response.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' });
-    response.end(body);
-  };
-  if (name === '/' || name === '/blank') answer('text/html', '<!doctype html><title>blank</title>');
-  else if (name === '/js/config.js') {
-    answer('text/javascript', `export const SUPABASE = ${JSON.stringify({ url: accountsOn ? SITE : '', key: KEY })};`);
-  } else {
-    fs.readFile(path.join(ROOT, name), (error, body) => {
-      if (!error) answer(TYPES[path.extname(name)] ?? 'application/octet-stream', body);
-      else { response.writeHead(404); response.end(); }
-    });
-  }
+const blank = '<!doctype html><title>blank</title>';
+serve({
+  port: 8787,
+  account: () => ({ url: SITE, key: KEY }),
+  pages: { '/': blank },
+  answer(request, response) {
+    const [, service, rest] = /^\/(auth|rest|storage)\/v1(\/.*)$/.exec(request.url) ?? [];
+    const auth = request.headers['x-sign-in'] ? ports.byMail : ports.atOnce;
+    if (service) passOn(request, response, { ...ports, auth }[service], rest);
+    return Boolean(service);
+  },
 });
 
 // ---------- The post ----------
@@ -96,15 +86,13 @@ async function letterTo(email) {
   for (let i = 0; i < 100; i += 1) {
     const at = letters.findIndex((letter) => letter.to === email);
     if (at >= 0) return letters.splice(at, 1)[0].link;
-    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    await wait(50);
   }
   throw new Error(`No letter came for ${email}`);
 }
 
 // ---------- Devices ----------
 
-let browser;
-let contexts = [];
 let people = 0;
 const newEmail = () => `person-${Date.now()}-${people += 1}@example.com`;
 
@@ -154,12 +142,30 @@ async function visit(page, address = '/blank') {
 /** The same browser on a page of the tests again. */
 const visitAgain = (page) => visit(page);
 
-async function device() {
-  const made = await browser.newContext();
-  contexts.push(made);
-  return visit(await made.newPage());
+// What the account refuses, and what a test keeps from reaching it, is for the test to look at.
+const REFUSED = /^Failed to load resource.*localhost:8787\/(auth|rest|storage)\/v1/;
+
+async function device(options) {
+  return visit(await (await newContext({ now: null, ignore: REFUSED, ...options })).newPage());
 }
+/** The site as it was before there were accounts, or as it is again. */
+const accounts = (page, on) => (on ? page.context().unroute('**/js/config.js')
+  : page.context().route('**/js/config.js', script("export const SUPABASE = { url: '', key: '' };")));
 const offline = (page, off = true) => page.context().setOffline(off);
+
+/** The next rows that the device asks for have left the account, and come in only on release(). */
+async function holdRows(page) {
+  let [reached, release] = [];
+  const there = new Promise((resolve) => { reached = resolve; });
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.context().route('**/rest/v1/records*', async (route) => {
+    const response = await route.fetch();
+    reached();
+    await held;
+    await route.fulfill({ response }).catch(() => {}); // nobody may be waiting any more
+  }, { times: 1 });
+  return { there, release };
+}
 
 /** Until everything here is sent and everything there has come in. */
 async function sync(...pages) {
@@ -218,7 +224,7 @@ const dayOf = (page, date) => page.evaluate(async (day) => {
 
 async function direct(url, { token = KEY, method = 'GET', body, headers = {} } = {}) {
   const response = await fetch(SITE + url, {
-    method, headers: { apikey: KEY, authorization: `Bearer ${token}`, ...(body && !headers['content-type'] && { 'content-type': 'application/json' }), ...headers },
+    method, headers: { connection: 'close', apikey: KEY, authorization: `Bearer ${token}`, ...(body && !headers['content-type'] && { 'content-type': 'application/json' }), ...headers },
     body: body && (Buffer.isBuffer(body) ? body : JSON.stringify(body)),
   });
   const text = await response.text();
@@ -230,29 +236,32 @@ async function person() {
   const { said } = await direct('/auth/v1/signup', { method: 'POST', body: { email: newEmail(), password: PASSWORD } });
   return { id: said.user.id, token: said.access_token };
 }
+/** Past every rule, in the database itself. Gives the rows, one a line. */
+const sql = (text) => execFileSync('docker', ['exec', '-i', '-e', 'PGPASSWORD=postgres', 'db', 'psql', '-qAt', '-v', 'ON_ERROR_STOP=1',
+  '-h', '127.0.0.1', '-U', 'supabase_admin', '-d', 'postgres'], { input: text, encoding: 'utf8' }).trim();
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+const sendAs = (token, name, type = 'image/png') => direct(`/storage/v1/object/images/${name}`, { token, method: 'POST', body: PNG, headers: { 'content-type': type } });
+/** As many records as it takes, none of which the site has to send. */
+const fill = (id, many) => sql(`insert into public.records (user_id, store, id, data, device, rev)
+  select '${id}', 'tags', 'fill' || n, '{}', 'x', nextval('public.records_rev') from generate_series(1, ${many}) n`);
+/** Images that are only said to be there. */
+const fillImages = (id, many, size = 10) => sql(`insert into storage.objects (bucket_id, name, metadata)
+  select 'images', '${id}/fill' || n, '{"size": ${size}}' from generate_series(1, ${many}) n`);
+const standing = (page) => page.evaluate(async () => { await syncing.sync(); return syncing.getStatus(); });
+const databases = (page) => page.evaluate(async () => (await indexedDB.databases()).map(({ name }) => name));
+
 const pushAs = (token, changes) => direct('/rest/v1/rpc/push_records', { token, method: 'POST', body: { device: 'x', changes } });
 
 // The real page, not a blank one. PICTURES=folder keeps what it looked like.
-async function site({ width, height }, hash = '') {
-  const context = await browser.newContext({ viewport: { width, height }, hasTouch: width < 600, deviceScaleFactor: 2 });
-  contexts.push(context);
-  context.setDefaultTimeout(15000);
-  const page = await context.newPage();
-  const errors = [];
-  page.on('pageerror', (error) => errors.push(String(error)));
-  page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
+async function site({ width, height, ...options }, hash = '') {
+  expect(REFUSED);
+  const page = await (await newContext({ size: [width, height], now: null, hasTouch: width < 600, deviceScaleFactor: 2, ...options })).newPage();
   await page.goto(`${SITE}/index.html${hash}`);
   if (!hash) await page.waitForSelector('.scene.is-painted');
-  return { page, errors };
+  return { page, errors: page.errors };
 }
 const arrived = (page) => page.waitForFunction(() => document.documentElement.dataset.screen === 'dashboard'
   && !document.getElementById('dashboard').inert, null, { timeout: 30000 });
-const shot = async (page, name) => {
-  if (!process.env.PICTURES) return;
-  await page.waitForTimeout(600);
-  await page.screenshot({ path: path.join(process.env.PICTURES, `${name}.png`) });
-};
-
 const tests = {
   async 'security: nobody reaches the records of another, or any without an account'() {
     const [ann, bob] = [await person(), await person()];
@@ -325,6 +334,243 @@ const tests = {
     assert.equal((await list(ann.token, ann.id)).said.length, 1);
   },
 
+  async 'security: limits for a push, for the records and for the images of an account'() {
+    const [ann, bob] = [await person(), await person()];
+    const tag = (id, data = { key: id, name: id }, base = null) => ({ store: 'tags', id, base, data });
+    const noise = (length) => crypto.randomBytes(length / 2).toString('hex');
+    // The longest page there can be, and a whole push of the site, in a script of three bytes a letter.
+    const long = { id: 'long', date: '2026-01-05', page: [{ text: '漢'.repeat(600000) }] };
+    assert.equal((await pushAs(ann.token, [{ store: 'journals', id: 'long', base: null, data: long }, ...[1, 2, 3, 4, 5].map((n) => tag(`t${n}`, { x: noise(900000) }))])).said.length, 6);
+    assert.equal((await pushAs(ann.token, [tag('huge', { x: noise(2100000) })])).said.code, '23514');
+    const flood = await pushAs(ann.token, Array.from({ length: 20 }, (_, n) => tag(`f${n}`, { x: 'x'.repeat(1800000) })));
+    assert.deepEqual([flood.status, flood.said.message], [413, 'push too large']);
+    const row = (n) => ({ user_id: ann.id, store: 'tags', id: `d${n}`, data: { x: 'x'.repeat(1800000) }, device: 'x', rev: 900000000 + n });
+    assert.equal((await direct('/rest/v1/records', { token: ann.token, method: 'POST', body: Array.from({ length: 20 }, (_, n) => row(n)) })).ok, false, 'past push_records');
+    assert.equal(sql(`select count(*) from public.records where user_id = '${ann.id}'`), '6');
+
+    sql(`set session_replication_role = replica; -- no triggers
+      insert into public.records (user_id, store, id, data, device, rev)
+      select '${ann.id}', 'tags', 'big' || n, x.data, 'x', nextval('public.records_rev') from generate_series(1, 54) n,
+        (select jsonb_build_object('x', string_agg(md5(m::text), '')) as data from generate_series(1, 55000) m) x`);
+    const isFull = ({ status, said }) => assert.deepEqual([status, said.message], [413, 'records full']);
+    isFull(await pushAs(ann.token, [tag('more', { x: noise(1900000) })]));
+    fill(bob.id, 100000);
+    isFull(await pushAs(bob.token, [tag('one more')]));
+    isFull(await direct('/rest/v1/records', { token: bob.token, method: 'POST', body: { user_id: bob.id, store: 'tags', id: 'z', data: {}, device: 'x', rev: 900000001 } }));
+    // A full account can be tidied, and tells nobody else that it is full.
+    const rev = Number(sql(`select rev from public.records where user_id = '${bob.id}' and id = 'fill7'`));
+    assert.equal((await pushAs(bob.token, [tag('fill7', null, rev)])).said.length, 1);
+    const cat = await person();
+    assert.equal((await pushAs(cat.token, [tag('mine')])).said.length, 1);
+
+    assert.equal((await sendAs(cat.token, `${cat.id}/one`)).ok, true);
+    for (const type of ['text/html', 'image/svg+xml', 'application/pdf']) assert.equal((await sendAs(cat.token, `${cat.id}/${type.length}`, type)).ok, false, type);
+    assert.equal((await sendAs(cat.token, `${cat.id}/a/b`)).ok, false, 'a folder inside');
+    assert.equal((await direct(`/storage/v1/object/upload/sign/images/${cat.id}/later`, { token: cat.token, method: 'POST', body: {} })).ok, false, 'an address for later');
+    fillImages(cat.id, 9999);
+    const refused = await sendAs(cat.token, `${cat.id}/two`);
+    assert.match(refused.said.message, /row-level security/);
+    fillImages(ann.id, 1, 2000000000);
+    assert.match((await sendAs(ann.token, `${ann.id}/two`)).said.message, /row-level security/);
+    assert.equal((await sendAs(bob.token, `${bob.id}/one`)).ok, true);
+  },
+
+  async 'security: an account is deleted by its owner alone, and whole'() {
+    const [ann, bob] = [await person(), await person()];
+    const day = { store: 'journals', id: 'day', base: null, data: { id: 'day', date: '2026-01-05' } };
+    for (const { id, token } of [ann, bob]) {
+      assert.equal((await pushAs(token, [day])).said.length, 1);
+      assert.equal((await sendAs(token, `${id}/chart`)).ok, true);
+    }
+    const erase = (token, body = {}) => direct('/rest/v1/rpc/delete_account', { token, method: 'POST', body });
+    const left = ({ id }) => sql(`select (select count(*) from auth.users where id = '${id}'), (select count(*) from public.records where user_id = '${id}'),
+      (select count(*) from storage.objects where name like '${id}/%'), (select count(*) from auth.sessions where user_id = '${id}'), (select count(*) from auth.identities where user_id = '${id}')`);
+    const whole = '1|1|1|1|1';
+
+    assert.equal((await erase(KEY)).ok, false, 'without an account');
+    for (const name of ['who', 'me', 'id', 'user_id']) assert.equal((await erase(bob.token, { [name]: ann.id })).ok, false, 'naming somebody else');
+    const drop = (token, prefixes) => direct('/storage/v1/object/images', { token, method: 'DELETE', body: { prefixes } });
+    await drop(bob.token, [`${ann.id}/chart`, ann.id, `${ann.id}/`]);
+    assert.deepEqual([left(ann), left(bob)], [whole, whole]);
+
+    const early = await erase(bob.token); // the files first
+    assert.deepEqual([early.status, early.said.message], [409, 'images left']);
+    assert.equal(left(bob), whole);
+    await drop(bob.token, [`${bob.id}/chart`]);
+    assert.equal((await erase(bob.token)).ok, true);
+    assert.deepEqual([left(ann), left(bob)], [whole, '0|0|0|0|0']);
+    assert.equal((await erase(bob.token)).ok, true, 'again, as the sign-in lasts a little longer');
+    assert.equal(left(ann), whole);
+    // Nothing of a deleted account can be made again with what is left of its sign-in.
+    assert.equal((await pushAs(bob.token, [day])).said.code, '23503');
+    assert.equal((await sendAs(bob.token, `${bob.id}/chart`)).ok, false);
+    const isGone = async (id) => (await direct(`/rest/v1/rpc/account_is_gone?who=${id}`)).said;
+    assert.deepEqual([await isGone(ann.id), await isGone(bob.id)], [false, true]);
+
+    // Every function here: where it looks for names, and who may call it.
+    assert.deepEqual(sql(`select p.proname, p.prosecdef, p.proconfig::text, has_function_privilege('anon', p.oid, 'execute'), has_function_privilege('authenticated', p.oid, 'execute'),
+        exists (select from aclexplode(p.proacl) a where a.grantee = 0)
+      from pg_proc p where p.pronamespace = 'public'::regnamespace order by 1`).split('\n'), [
+      'account_is_gone|t|{"search_path=\\"\\""}|t|t|f', 'delete_account|t|{"search_path=\\"\\""}|f|t|f',
+      'has_image_room|t|{"search_path=\\"\\""}|f|t|f', 'limit_push|f|{"search_path=\\"\\""}|f|f|f',
+      'limit_records|f|{"search_path=\\"\\""}|f|f|f', 'push_records|f|{"search_path=\\"\\""}|f|t|f']);
+  },
+
+  async 'a full account says so, keeps what is new here, and goes on with the rest'() {
+    const { a, b } = await pair();
+    const day = await makeDay(a, '2026-04-01', 'before');
+    const old = await makeDay(a, '2026-04-02', 'to go', 'blue');
+    await sync(a, b);
+    const id = await a.evaluate(() => whose.account.id);
+    fillImages(id, 9998);
+    await a.evaluate(async ([d]) => { await images.add({ journalId: d, kind: 'page', file: await picture('green') }); }, [day.id]);
+    await write(a, day.id, 'beside a full shelf');
+    let now = await standing(a);
+    assert.deepEqual([now.state, now.code, now.left], ['trouble', 'full', 1]);
+    assert.match(now.message, /no room for more images/);
+    await sync(b);
+    assert.match((await dayOf(b, '2026-04-01')).words, /beside a full shelf/);
+    let asked = 0;
+    a.on('request', (request) => { asked += /object\/images\//.test(request.url()); });
+    await standing(a);
+    assert.equal(asked, 0, 'not tried in vain each time');
+    await a.evaluate((which) => images.remove(which), old.image); // room again
+    await standing(a);
+    await sync(a, b);
+    assert.equal((await same(a, b)).images.length, 2);
+
+    const count = Number(sql(`select count(*) from public.records where user_id = '${id}'`));
+    fill(id, 100000 - count);
+    await b.evaluate(async () => { // never there, so its deletion is nobody's business
+      const passing = await transactions.create({ type: 'expense', amountCents: 5, date: '2026-04-05', category: 'Other' });
+      await transactions.remove(passing.id);
+    });
+    const fresh = await makeDay(a, '2026-04-03', 'no room');
+    await write(a, day.id, 'still');
+    await a.evaluate((which) => trades.update(which, { notes: 'shorter' }), day.trade);
+    now = await standing(a);
+    assert.deepEqual([now.state, now.code, now.left], ['trouble', 'full', 3]);
+    assert.match(now.message, /no room for anything new/);
+    assert.equal(await a.evaluate((which) => journals.get(which).then(wordsOf), fresh.id).then((w) => /no room/.test(w)), true);
+    const sent = sql(`select data ->> 'page' from public.records where user_id = '${id}' and id = '${day.id}'`);
+    assert.match(sent, /still/);
+    sql(`delete from public.records where user_id = '${id}' and id like 'fill%';
+      delete from storage.objects where name like '${id}/fill%' and name <> '${id}/fill1'`);
+    // An image that got there although its answer was lost is not turned away by a full shelf.
+    await a.context().route('**/storage/v1/object/images/**', async (route) => { await route.fetch(); await route.abort(); }, { times: 1 });
+    await a.evaluate(() => syncing.tryAgain());
+    fillImages(`${id}/more`, 10000);
+    await sync(a);
+    sql(`delete from storage.objects where name like '${id}/%fill%'`);
+    await sync(b);
+    assert.match((await dayOf(b, '2026-04-03')).words, /no room/);
+  },
+
+  async 'deleting an account: broken off and finished, and what another device says'() {
+    const { a, b, email } = await pair();
+    const day = await makeDay(a, '2026-05-01', 'first');
+    await makeDay(a, '2026-05-02', 'second', 'blue');
+    await sync(a, b);
+    const id = await a.evaluate(() => whose.account.id);
+    const files = () => Number(sql(`select count(*) from storage.objects where name like '${id}/%'`));
+    const erase = (page) => page.evaluate(() => refusal(() => session.deleteAccount(() => {})));
+
+    // Before supabase/limits.sql has been run.
+    const missing = (route) => route.fulfill({ status: 404, contentType: 'application/json', body: '{"code":"PGRST202"}' });
+    await a.context().route('**/rpc/account_is_gone*', missing);
+    assert.match((await erase(a)).message, /not available here yet/);
+    assert.equal(files(), 2);
+    await sync(a);
+    await a.context().unroute('**/rpc/account_is_gone*', missing);
+
+    const broken = (route) => route.abort();
+    await a.context().route('**/rpc/delete_account', broken);
+    assert.equal((await erase(a)).code, 'offline');
+    assert.equal(files(), 0);
+    await visitAgain(a); // the page was closed
+    await write(a, day.id, 'meanwhile');
+    await a.evaluate(() => syncing.lookAtFiles(0)).catch(() => {});
+    assert.equal((await standing(a)).code, 'leaving');
+    assert.equal(files(), 0, 'nothing is put back');
+    // A change of mind: all is as it was.
+    await a.evaluate(() => session.keepAccount());
+    await sync(a, a);
+    assert.equal(files(), 2);
+    await sync(b);
+    assert.match((await dayOf(b, '2026-05-01')).words, /meanwhile/);
+
+    // It went through, and only the answer was lost.
+    await a.context().unroute('**/rpc/delete_account', broken);
+    await a.context().route('**/rpc/delete_account', async (route) => { await route.fetch(); await route.abort(); });
+    assert.equal(await erase(a), null);
+    assert.equal(sql(`select count(*) from public.records where user_id = '${id}'`), '0');
+    const here = await a.evaluate(() => [whose.isVisitor(), localStorage.getItem('aevum-session'), localStorage.getItem('aevum-leaving'), localStorage.getItem('aevum-account')]);
+    assert.deepEqual(here, [true, null, null, null]);
+    assert.ok(!(await databases(a)).includes(`aevum-${id}`));
+    assert.match((await a.evaluate(([e, p]) => refusal(() => session.signIn(e, p)), [email, PASSWORD])).message, /do not match/);
+
+    // The other device, while its sign-in lasts and after, and with something to send or not.
+    const before = await b.evaluate(() => everything());
+    await visitAgain(b);
+    let now = await standing(b);
+    assert.deepEqual([now.state, now.left], ['gone', 0]);
+    assert.match(now.message, /no longer exists/);
+    await visitAgain(b);
+    await makeDay(b, '2026-05-03', 'after');
+    now = await standing(b);
+    assert.deepEqual([now.state, now.left > 0], ['gone', true]);
+    await visitAgain(b);
+    await b.evaluate(() => {
+      const kept = JSON.parse(localStorage.getItem('aevum-session'));
+      localStorage.setItem('aevum-session', JSON.stringify({ ...kept, expires_at: 1 }));
+    });
+    await visitAgain(b);
+    assert.equal((await standing(b)).state, 'gone');
+    const after = await b.evaluate(() => everything());
+    assert.equal(after.journals.length, before.journals.length + 1, 'nothing is taken from it');
+  },
+
+  async 'signing in as somebody else asks what becomes of the records that are here'() {
+    for (const how of ['back', 'remove', 'keep']) {
+      const page = await device();
+      const [first, second] = [newEmail(), newEmail()];
+      const other = await device();
+      await signUp(other, second);
+      await signUp(page, first);
+      await makeDay(page, '2026-06-01', 'of the first');
+      await sync(page);
+      await offline(page);
+      await write(page, (await dayOf(page, '2026-06-01')).journal.id, 'never sent');
+      await offline(page, false);
+      const ids = await page.evaluate(async ([e, p, choice]) => {
+        const mine = whose.account.id;
+        localStorage.removeItem('aevum-session'); // dead
+        const met = await session.signIn(e, p);
+        window.met = met;
+        return { mine, other: met.other, still: whose.account.id === mine, choice };
+      }, [second, PASSWORD, how]);
+      assert.deepEqual([ids.other, ids.still], [{ email: first, left: 1, isGone: false }, true]);
+      await page.evaluate((choice) => window.met.settle(choice), how);
+      const state = await page.evaluate(async () => ({ email: whose.account.email, session: Boolean(localStorage.getItem('aevum-session')), left: await session.leftHere() }));
+      const names = await databases(page);
+      assert.equal(names.includes(`aevum-${ids.mine}`), how !== 'remove', how);
+      assert.deepEqual([state.email, state.session], how === 'back' ? [first, false] : [second, true]);
+      assert.deepEqual(state.left.map(({ email, left }) => [email, left]), how === 'keep' ? [[first, 1]] : []);
+      if (how === 'back') {
+        assert.deepEqual(await signIn(page, first), { brought: 0 });
+        await sync(page);
+        assert.match((await dayOf(page, '2026-06-01')).words, /never sent/);
+      } else {
+        await sync(page);
+        assert.ok(!(await dayOf(page, '2026-06-01')));
+      }
+      if (how === 'keep') {
+        await page.evaluate(async () => session.removeOther((await session.leftHere())[0]));
+        assert.ok(!(await databases(page)).includes(`aevum-${ids.mine}`));
+      }
+    }
+  },
+
   async 'signing up at once, wrong password, taken address, a reload, signing out'() {
     const email = newEmail();
     const page = await device();
@@ -356,14 +602,13 @@ const tests = {
   },
 
   async 'signing up by mail, and a new password by mail'() {
-    ports.auth = ports.byMail;
     const email = newEmail();
-    const page = await device();
+    const page = await device(BY_MAIL);
     assert.deepEqual(await signUp(page, email), { confirm: true });
     assert.equal(await page.evaluate(() => whose.isVisitor()), true);
     assert.match(await page.evaluate(([e, p]) => refusal(() => session.signIn(e, p)), [email, PASSWORD]).then((r) => r.message), /Confirm your email/);
     const link = await letterTo(email);
-    const stray = await device();
+    const stray = await device(BY_MAIL);
     await page.goto(link);
     assert.match(page.url(), /\?code=/);
     await visit(page, new URL(page.url()).pathname + new URL(page.url()).search);
@@ -382,7 +627,7 @@ const tests = {
 
     // Forgotten, on a device where nobody is signed in; and on one where somebody still is.
     for (const [on, wanted] of [[stray, 'another good password'], [page, 'and yet another one']]) {
-      await new Promise((resolve) => { setTimeout(resolve, 1100); }); // one letter a second
+      await wait(1100); // one letter a second
       await on.evaluate((e) => session.askForReset(e), email);
       await on.goto(await letterTo(email));
       const back = new URL(on.url());
@@ -393,7 +638,7 @@ const tests = {
       await on.evaluate((p) => session.setPassword(p), wanted);
       await sync(on);
       assert.match((await dayOf(on, '2026-02-03')).words, /by mail/);
-      const fresh = await device();
+      const fresh = await device(BY_MAIL);
       assert.match(await fresh.evaluate(([e, p]) => refusal(() => session.signIn(e, p)), [email, PASSWORD]).then((r) => r.message), /do not match/);
       await fresh.evaluate(([e, p]) => session.signIn(e, p), [email, wanted]);
     }
@@ -1035,7 +1280,7 @@ const tests = {
 
   async 'what was written before there was an account comes along'() {
     const page = await device();
-    accountsOn = false;
+    await accounts(page, false);
     await visit(page);
     const day = await makeDay(page, '2026-04-01', 'from before');
     await makeDay(page, '2026-04-02', 'also before', 'blue');
@@ -1048,7 +1293,7 @@ const tests = {
       return id;
     });
     const before = await page.evaluate(() => everything('aevum'));
-    accountsOn = true;
+    await accounts(page, true);
     await visit(page);
     const email = newEmail();
     assert.deepEqual(await signUp(page, email), { brought: 4 });
@@ -1083,11 +1328,11 @@ const tests = {
     await signUp(a, email);
     await makeDay(a, '2026-04-06', 'in the account');
     await sync(a);
-    accountsOn = false;
+    await accounts(b, false);
     await visit(b);
     await makeDay(b, '2026-04-06', 'in the browser', 'blue');
     const before = await b.evaluate(() => everything('aevum'));
-    accountsOn = true;
+    await accounts(b, true);
     await visit(b);
     assert.deepEqual(await signIn(b, email), { brought: 1 });
     await sync(b, a, b);
@@ -1107,31 +1352,24 @@ const tests = {
     await makeDay(a, '2026-04-07', 'of the first');
     await sync(a);
     // B is reading its rows when it signs out.
-    let release;
-    const held = new Promise((resolve) => { release = resolve; });
-    await b.context().route('**/rest/v1/records*', async (route) => { const response = await route.fetch(); await held; await route.fulfill({ response }).catch(() => {}); }, { times: 1 });
+    let held = await holdRows(b);
     const second = newEmail();
-    const got = await b.evaluate(async ([e, p]) => {
-      const reading = syncing.sync();
-      await new Promise((resolve) => { setTimeout(resolve, 300); });
-      whose.setAccount(null);
-      window.release = reading;
-    }, [second, PASSWORD]);
-    release();
-    await b.evaluate(() => window.release);
+    await b.evaluate(() => { window.reading = syncing.sync(); });
+    await held.there;
+    const got = await b.evaluate(() => { whose.setAccount(null); });
+    held.release();
+    await b.evaluate(() => window.reading);
     assert.equal((await b.evaluate(() => everything('aevum'))).journals.length, 0, 'an account’s day went into the open');
     assert.equal(got, undefined);
 
     await signIn(b, email);
     await sync(b);
     await b.evaluate(async () => { await transactions.create({ type: 'expense', amountCents: 1, date: '2026-04-07', category: 'Other' }); });
-    let pass;
-    const waiting = new Promise((resolve) => { pass = resolve; });
-    await b.context().route('**/rest/v1/records*', async (route) => { const response = await route.fetch(); await waiting; await route.fulfill({ response }); }, { times: 1 });
+    held = await holdRows(b);
     await b.evaluate(() => { window.reading = syncing.sync(); });
-    await new Promise((resolve) => { setTimeout(resolve, 300); });
-    await signUp(b, second);
-    pass();
+    await held.there;
+    await b.evaluate(async ([e, p]) => (await session.signUp(e, p)).settle('keep'), [second, PASSWORD]);
+    held.release();
     await b.evaluate(() => window.reading);
     await sync(b);
     const mine = await b.evaluate(() => everything());
@@ -1157,7 +1395,7 @@ const tests = {
     const day = await makeDay(a, '2026-05-04', 'start');
     await sync(a, b);
     await a.evaluate(async (date) => {
-      const [{ createDay }, { pageOf }, { JOURNAL }] = await Promise.all(['day', 'earlier', 'books'].map((name) => import(`/js/sections/journal/${name}.js`)));
+      const [{ createDay }, { pageOf }, { JOURNAL }] = await Promise.all(['sections/journal/day', 'data/earlier', 'sections/journal/books'].map((name) => import(`/js/${name}.js`)));
       const journal = await journals.byDate(date);
       window.day = createDay({ book: JOURNAL, journal, blocks: pageOf(journal, []), back() {}, onMove() {}, onRemoved() {}, onLost() {} });
       document.body.append(window.day.node);
@@ -1571,7 +1809,7 @@ const tests = {
       await page.fill('input[type=email]', email);
       await page.fill('input[type=password]', 'short');
       await page.click('.account-form button[type=submit]');
-      await page.getByText('Use at least 8 characters.').waitFor();
+      await page.getByText('Use at least 10 characters.').waitFor();
       await page.fill('input[type=password]', PASSWORD);
       await page.click('.account-form button[type=submit]');
       await page.waitForFunction(() => document.documentElement.dataset.screen === 'descending', null, { timeout: 8000 });
@@ -1598,10 +1836,7 @@ const tests = {
         const [day] = await journals.list();
         return JSON.stringify(day?.page ?? '').includes('Written signed in') && await countLeft() === 0;
       });
-      for (const until = Date.now() + 10000; !(await isSent());) {
-        assert.ok(Date.now() < until, 'what was written was not sent');
-        await page.waitForTimeout(200);
-      }
+      await becomes(isSent, true, 'what was written was not sent');
       // Another device: looks around, is asked, signs in where it stands, and sees it.
       const other = await site({ width, height }, '#journal');
       await other.page.waitForSelector('.journal-add');
@@ -1619,6 +1854,8 @@ const tests = {
       await other.page.fill('input[type=password]', PASSWORD);
       await other.page.keyboard.press('Enter');
       await other.page.waitForSelector('.account-dialog', { state: 'detached' });
+      await other.page.locator('.journal-create').waitFor(); // what was asked for goes on by itself
+      await other.page.keyboard.press('Escape');
       await other.page.locator('.journal-card[data-id]').click();
       await other.page.getByText('Written signed in').waitFor();
       // And out again: nothing of theirs stays behind.
@@ -1633,9 +1870,114 @@ const tests = {
     }
   },
 
+  async 'the windows: a wrong password, what was asked for, somebody else, signing out offline, deleting'() {
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      const [first, second] = [newEmail(), newEmail()];
+      const helper = await device();
+      await signUp(helper, first);
+      await (await device()).evaluate(([e, p]) => session.signUp(e, p), [second, PASSWORD]);
+      const { page } = await site({ width, height }, '#expenses');
+      const focused = () => page.evaluate(() => document.activeElement.name);
+      await page.getByRole('button', { name: 'ADD EXPENSE' }).click();
+      await page.getByRole('button', { name: 'Create an account' }).click();
+      assert.equal(await page.getByRole('link', { name: 'What is kept, and where' }).getAttribute('href'), 'privacy.html');
+      await page.getByRole('button', { name: 'Sign in', exact: true }).last().click();
+      await page.fill('input[type=email]', first);
+      await page.fill('input[type=password]', 'short'); // an older one may be
+      await page.keyboard.press('Enter');
+      await page.getByText('do not match an account').waitFor();
+      assert.equal(await focused(), 'password');
+      await page.keyboard.type(PASSWORD); // over the wrong one
+      await page.keyboard.press('Enter');
+      await page.getByRole('dialog', { name: 'Add expense' }).waitFor(); // what was asked for
+      await page.keyboard.press('Escape');
+
+      // The session dies, and somebody else signs in.
+      await page.evaluate(() => localStorage.removeItem('aevum-session'));
+      await page.reload();
+      await page.locator('.shell-header .account-link', { hasText: 'Sign in again' }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Sign in again' }).click();
+      assert.deepEqual([await page.inputValue('input[type=email]'), await focused()], [first, 'password']);
+      await page.fill('input[type=email]', second);
+      await page.fill('input[type=password]', PASSWORD);
+      await page.keyboard.press('Enter');
+      await page.getByText(`This browser still holds the journal of ${first}`).waitFor();
+      await shot(page, `other-${width}`);
+      await page.getByRole('button', { name: 'Leave it here and go on' }).click();
+      await page.locator('.shell-header .account-link', { hasText: /^Account$/ }).click();
+      await page.getByText('Everything is saved').waitFor();
+      await page.getByText(`journal of ${first}`).waitFor();
+      await shot(page, `account-left-${width}`);
+      await page.getByRole('button', { name: 'Remove it' }).click();
+      await page.getByRole('button', { name: 'Remove', exact: true }).click();
+      await page.getByText(`journal of ${first}`).waitFor({ state: 'hidden' });
+
+      // A wire that answers nothing, as on a bad network: out at once all the same.
+      const begun = Date.now();
+      await page.context().route('**/auth/v1/**', () => {});
+      await page.getByRole('button', { name: 'Sign out' }).click();
+      await page.waitForSelector('.signup:not([hidden])');
+      assert.ok(Date.now() - begun < 6000, 'signing out took too long');
+      await page.context().unroute('**/auth/v1/**');
+
+      await page.click('.signup');
+      await page.getByRole('button', { name: 'Sign in', exact: true }).last().click();
+      await page.fill('input[type=email]', second);
+      await page.fill('input[type=password]', PASSWORD);
+      await page.keyboard.press('Enter');
+      await arrived(page);
+      await page.click('.dashboard-header .account-link');
+      await page.getByText('Everything is saved').waitFor();
+      await shot(page, `account-plain-${width}`);
+      await page.getByRole('button', { name: 'Delete my account' }).click();
+      const sheet = page.getByRole('dialog', { name: 'Delete your account?' });
+      await shot(page, `delete-${width}`);
+      await sheet.getByLabel('Type your email address').fill('no@example.com');
+      await sheet.getByRole('button', { name: 'Delete my account' }).click();
+      await sheet.getByText(`Type ${second} to confirm.`).waitFor();
+      await sheet.getByLabel('Type your email address').fill(` ${second.toUpperCase()} `);
+      await page.context().route('**/rpc/delete_account', (route) => route.abort());
+      await sheet.getByRole('button', { name: 'Delete my account' }).click();
+      await sheet.getByText('The connection broke').waitFor();
+      await sheet.getByRole('button', { name: 'Cancel' }).click();
+      await page.getByText('Deleting your account was not finished').waitFor();
+      await shot(page, `unfinished-${width}`);
+      await page.context().unroute('**/rpc/delete_account');
+      await page.getByRole('button', { name: 'Finish deleting' }).click();
+      await sheet.getByLabel('Type your email address').fill(second);
+      await sheet.getByRole('button', { name: 'Delete my account' }).click();
+      await page.getByText('Your records, your images and your sign-in are gone').waitFor();
+      await shot(page, `deleted-${width}`);
+      await page.getByRole('button', { name: 'Close' }).last().click();
+      await page.waitForSelector('.signup:not([hidden])');
+      assert.deepEqual((await databases(page)).filter((name) => name !== 'aevum'), []);
+      assert.equal(sql(`select count(*) from auth.users where email = '${second}'`), '0');
+      assert.equal(sql(`select count(*) from auth.users where email = '${first}'`), '1');
+    }
+  },
+
+  async 'another device of a deleted account says so in the headers and in its window'() {
+    const { page } = await site({ width: 390, height: 844 }, '#expenses');
+    const email = newEmail();
+    await page.click('.shell-header .account-link');
+    await page.getByRole('button', { name: 'Create an account' }).click();
+    await page.fill('input[type=email]', email);
+    await page.fill('input[type=password]', PASSWORD);
+    await page.keyboard.press('Enter');
+    await page.locator('.shell-header .account-link', { hasText: /^Account$/ }).waitFor();
+    sql(`delete from auth.users where email = '${email}'`);
+    await page.reload();
+    await page.locator('.shell-header .account-link', { hasText: 'Account deleted' }).click();
+    await page.getByRole('dialog').getByText('This account no longer exists.').waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Delete my account' }).isVisible(), false);
+    await shot(page, 'gone-390');
+    await page.getByRole('button', { name: 'Remove from this browser' }).click();
+    await page.getByRole('button', { name: 'Remove', exact: true }).click();
+    await page.waitForSelector('.signup:not([hidden])');
+  },
+
   async 'with a mail to confirm first, its link goes in the same way'() {
-    ports.auth = ports.byMail;
-    const { page } = await site({ width: 1280, height: 800 });
+    const { page } = await site({ width: 1280, height: 800, ...BY_MAIL });
     const email = newEmail();
     await page.click('.signup');
     await page.fill('input[type=email]', email);
@@ -1662,30 +2004,11 @@ async function isUp() {
 (async () => {
   if (!(await isUp())) {
     console.log('skipped: no Supabase is running here. Start one with tests/supabase.sh');
+    if (process.env.CI) process.exitCode = 1; // there, nothing may be left out without a word
     return;
   }
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(8787, resolve); });
-  await new Promise((resolve, reject) => { post.once('error', reject); post.listen(2525, '127.0.0.1', resolve); });
-  browser = await chromium.launch();
-  const wanted = process.argv[2] ?? '';
-  let failed = 0;
-  for (const [name, test] of Object.entries(tests)) {
-    if (!name.includes(wanted)) continue;
-    ports.auth = ports.atOnce;
-    accountsOn = true;
-    try {
-      await test();
-      console.log(`ok    ${name}`);
-    } catch (error) {
-      failed += 1;
-      console.log(`FAIL  ${name}\n${error.stack}`);
-    }
-    await Promise.all(contexts.map((made) => made.close()));
-    contexts = [];
-  }
-  await browser.close();
-  server.close();
-  post.close();
-  console.log(failed ? `${failed} failed` : 'All passed');
-  process.exitCode = failed ? 1 : 0;
+  await run(tests, {
+    before: () => new Promise((resolve, reject) => { post.once('error', reject); post.listen(2525, '127.0.0.1', resolve); }),
+    after: () => post.close(),
+  });
 })();

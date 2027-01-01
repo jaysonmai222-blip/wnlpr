@@ -2,7 +2,7 @@
 // indexes cannot read would stop everything after it. Only its shape counts. Texts put together from two
 // devices may be longer than can be typed, older records may lack a field, newer ones have more.
 
-import { BACKTEST, IMAGE, JOURNAL, SETTINGS, TRADE, TRANSACTION, roleOf } from '../data/schema.js';
+import { BACKTEST, IMAGE, JOURNAL, SETTINGS, TRADE, TRANSACTION, roleOf } from './schema.js';
 
 const FIELDS = {
   journals: JOURNAL, trades: TRADE, images: IMAGE, backtests: BACKTEST, backtestTrades: TRADE, backtestImages: IMAGE,
@@ -10,7 +10,7 @@ const FIELDS = {
 };
 const OPEN = ['direction', 'kind']; // a later version may know more of them
 
-const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+export const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isName = (value) => typeof value === 'string' && value !== '';
 function insist(holds, name) {
   if (!holds) throw new Error(`its ${name} cannot be read`);

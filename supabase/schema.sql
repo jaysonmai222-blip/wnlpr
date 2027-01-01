@@ -1,5 +1,5 @@
 -- What AEVUM keeps for each account. Already applied to the project named in js/config.js; kept
--- here so that the database can be understood, and made again.
+-- here so that the database can be understood, and made again: first this file, then limits.sql.
 --
 -- The browser holds a full copy and does all the reading. This side only has to keep each
 -- account's records apart, refuse to write over what a device has not seen, and hand out changes in
@@ -68,6 +68,7 @@ values ('images', 'images', false, 15728640, array['image/png', 'image/jpeg', 'i
 
 create policy "read own images" on storage.objects for select to authenticated
   using (bucket_id = 'images' and (storage.foldername(name))[1] = (select auth.uid())::text);
+-- limits.sql makes the next one stricter.
 create policy "add own images" on storage.objects for insert to authenticated
   with check (bucket_id = 'images' and (storage.foldername(name))[1] = (select auth.uid())::text);
 create policy "delete own images" on storage.objects for delete to authenticated

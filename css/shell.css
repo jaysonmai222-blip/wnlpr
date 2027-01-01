@@ -1,4 +1,4 @@
-/* The page a section is shown on: js/shell.js. The same sheet of paper as the dashboard. */
+/* The page a section is shown on: js/app/shell.js. The same sheet of paper as the dashboard. */
 
 [data-screen="section"] .scene { display: none; }
 
@@ -16,12 +16,12 @@
 }
 
 .shell[hidden] { display: none; }
-.shell.is-arriving { background: none; } /* only its writing, on the card it comes out of: js/zoom.js */
+.shell.is-arriving { background: none; } /* only its writing, on the card it comes out of: js/app/zoom.js */
 .shell.is-waiting { visibility: hidden; } /* laid out, so that a section can measure itself */
 
 /* Only this scrolls; the paper stays where it is. */
 .shell-sheet {
-  height: 100%;
+  height: calc(100% - var(--notice-room, 0px)); /* ends above a notice: css/ui.css */
   overflow: hidden auto;
   overscroll-behavior: contain;
   scroll-padding-block: 16px;

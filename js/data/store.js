@@ -2,13 +2,14 @@
 // Whatever depends on what is stored is checked inside the transaction that writes, so two quick
 // saves or two open tabs can never undo each other.
 
-import { mergeWritten } from '../account/merge.js';
+import { mergeWritten } from './merge.js';
 import { ask, read, subscribe, write } from './database.js';
 import { DataError } from './errors.js';
 import { readPicture } from './pictures.js';
 import { dayResult } from './results.js';
 import {
-  BACKTEST, BOOKS, IMAGE, JOURNAL, SETTINGS, TRADE, TRANSACTION, checkCategory, clean, cleanTag, complete, invalid, merge, tagKey,
+  BACKTEST, BOOKS, IMAGE, JOURNAL, SETTINGS, TRADE, TRANSACTION, checkCategory, clean, cleanTag, complete, grouped, inOrder, invalid,
+  isId, merge, tagKey,
 } from './schema.js';
 
 export { DataError, subscribe };
@@ -19,7 +20,6 @@ const NOUNS = {
   backtests: 'backtest', backtestTrades: 'trade', backtestImages: 'image',
 };
 
-const isId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 200;
 const missing = (name) => new DataError('missing', `That ${NOUNS[name]} no longer exists.`);
 
 function newId() {
@@ -57,8 +57,6 @@ async function removeBy(store, name, index, id) {
   return keys.length;
 }
 
-const inOrder = (a, b) => a.order - b.order || a.createdAt - b.createdAt;
-
 /** given, put together with what another tab or device has stored since `seen`. */
 function together(fields, given, seen, current) {
   const check = (record, key) => clean(fields, { [key]: record[key] });
@@ -86,15 +84,6 @@ async function amend(name, fields, id, patch, { seen, check, save = (store, next
     changed({ store: name, id, ...(next.journalId && { journalId: next.journalId }) });
     return next;
   });
-}
-
-function grouped(trades) {
-  const groups = new Map();
-  for (const trade of trades) {
-    if (groups.has(trade.journalId)) groups.get(trade.journalId).push(trade);
-    else groups.set(trade.journalId, [trade]);
-  }
-  return groups;
 }
 
 // As the pages see it: a Blob in place of the stored bytes.
@@ -125,7 +114,7 @@ function createBook(names) {
       const [days, deals] = await Promise.all([
         ask(store(names.journals).getAll()), ask(store(names.trades).getAll()),
       ]);
-      const byJournal = Map.groupBy ? Map.groupBy(deals, (trade) => trade.journalId) : grouped(deals);
+      const byJournal = grouped(deals);
       return days
         .map((journal) => {
           const own = byJournal.get(journal.id) ?? [];

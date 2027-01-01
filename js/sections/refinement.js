@@ -1,7 +1,7 @@
 // A page still to come: its name, one line and a brushed ring on empty paper.
 
-import { drawing } from '../marks.js';
-import { el, useStyles } from '../ui.js';
+import { drawing } from '../app/marks.js';
+import { el, useStyles } from '../app/ui.js';
 
 // One turn of the brush: heavy where it lands, thin where it leaves, and not quite closed.
 const RING = 'M31 13.5C18 21 9.5 34.5 9.2 50 8.8 73.5 27 91.3 50.5 91.2 74 91 91.5 72.5 91.2 49.5'

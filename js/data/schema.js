@@ -80,6 +80,20 @@ export const roleOf = (store) => ROLES.find((role) => BOOKS.some((book) => book[
 // In the order they are sent to an account: nothing before the day it belongs to.
 export const EVERYTHING = [...BOOKS.flatMap((book) => ROLES.map((role) => book[role])), 'tags', 'transactions', 'settings'];
 
+export const isId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 200;
+/** As the trades and the images of a day stand. */
+export const inOrder = (a, b) => a.order - b.order || a.createdAt - b.createdAt;
+
+/** Trades or images by the id of their day. */
+export function grouped(records) {
+  const groups = new Map();
+  for (const record of records) {
+    if (groups.has(record.journalId)) groups.get(record.journalId).push(record);
+    else groups.set(record.journalId, [record]);
+  }
+  return groups;
+}
+
 const SHORT = 200;
 const LONG = 20000;
 const PAGE = 200000;
@@ -92,7 +106,8 @@ export function invalid(field, message) {
   return new DataError('invalid', message, { field });
 }
 
-function named(field) {
+/** The name of a field as it is said: 'P&L', 'Draw'. */
+export function named(field) {
   const key = field.split('.').at(-1);
   const label = LABELS[key] ?? key.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`);
   return label[0].toUpperCase() + label.slice(1);

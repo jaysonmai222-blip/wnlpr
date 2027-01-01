@@ -2,16 +2,16 @@
 // nothing of its own, so it can never disagree with them.
 
 import { arrival, arrivalWords, onArrival } from '../data/arrival.js';
-import { journals, subscribe } from '../data/store.js';
-import { addMonths, formatDate, isDate, isMonth, monthGrid, today } from '../data/dates.js';
+import { journalBook, journals } from '../data/store.js';
+import { WEEKDAYS, addMonths, formatDate, isMonth, monthGrid, today } from '../data/dates.js';
 import { formatMoney, shortMoney } from '../data/money.js';
 import { summarise } from '../data/results.js';
-import { ARROW, drawing } from '../marks.js';
-import { button, el, emptyState, errorState, field, input, loading, notify, openDialog, useStyles } from '../ui.js';
+import { ARROW, drawing } from '../app/marks.js';
+import { isPlausible } from './journal/wording.js';
+import { button, createReader, el, emptyState, field, input, notify, openDialog, setText, useStyles } from '../app/ui.js';
 
 const PATIENCE = 300; // ms before "Loading" is worth showing
 const TYPING = 350; // ms: a date typed by hand is wrong until its last digit
-const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const NOT_RECORDED = 'journal, P&L not recorded';
 
 // Once round the number with a loaded brush, running dry as it passes its own beginning.
@@ -31,11 +31,17 @@ const PERIODS = {
   all: ['All time', () => null],
 };
 
+// No journal is begun in the years before these, so there is nothing to turn back to.
+const isShown = (month) => isMonth(month) && isPlausible(`${month}-01`);
+
+// Outside the section, so that the same stretch of days is still chosen after a look at a day.
+let choice = 'year'; // a key of PERIODS, or null for dates chosen by hand
+let dates = ['', '']; // those
+
 const ring = () => drawing('calendar-ring', 'path', { d: RING }, '0 0 40 40');
 const lastDay = (month) => monthGrid(month).flat().findLast((day) => day.inMonth).date;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const withoutPnl = (n) => (n ? `${plural(n, 'trade')} without P&L` : '');
-const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
 
 function percent(rate) {
   return rate == null ? '–' : `${Math.round(rate * 1000) / 10}%`;
@@ -164,7 +170,7 @@ export function createSection({ body, go, detail }) {
   let wanted = null; // a day to focus once its month is there
   let gone = false;
 
-  const monthAsked = () => (isMonth(detail) ? detail : now.slice(0, 7));
+  const monthAsked = () => (isShown(detail) ? detail : now.slice(0, 7));
 
   // ---------- The month ----------
 
@@ -180,7 +186,7 @@ export function createSection({ body, go, detail }) {
       node,
       set() {
         const to = addMonths(month, step);
-        node.disabled = !isMonth(to); // the calendar ends with the year 9999
+        node.disabled = !isShown(to); // the calendar ends with the year 9999
         node.setAttribute('aria-label', `${name === 'back' ? 'Previous' : 'Next'} month, ${formatDate(to, 'month')}`);
       },
     };
@@ -211,7 +217,7 @@ export function createSection({ body, go, detail }) {
       days.get(date).node.focus();
       return;
     }
-    if (!isDate(date)) return;
+    if (!isPlausible(date)) return;
     wanted = date;
     go('calendar', date.slice(0, 7));
   }
@@ -322,10 +328,9 @@ export function createSection({ body, go, detail }) {
 
   // ---------- A stretch of days ----------
 
-  let choice = 'year'; // a key of PERIODS, or null for dates chosen by hand
   let typing = 0;
-  const from = field('From', input({ type: 'date', max: '9999-12-31', onchange: byHand }));
-  const to = field('To', input({ type: 'date', max: '9999-12-31', onchange: byHand }));
+  const [from, to] = ['From', 'To'].map((label, i) => (
+    field(label, input({ type: 'date', max: '9999-12-31', value: choice ? '' : dates[i], onchange: byHand }))));
   const sums = createFigures(['pnl', 'rate', 'trades']);
   const choices = Object.entries(PERIODS).map(([key, [label]]) => button(label, () => {
     choice = key;
@@ -335,6 +340,7 @@ export function createSection({ body, go, detail }) {
 
   function byHand() {
     choice = null;
+    dates = [from.control.value, to.control.value];
     clearTimeout(typing);
     typing = setTimeout(renderPeriod, TYPING);
   }
@@ -342,15 +348,15 @@ export function createSection({ body, go, detail }) {
   function renderPeriod() {
     if (choice) {
       const range = PERIODS[choice][1](now.slice(0, 7));
-      const dates = range ? [`${range[0]}-01`, lastDay(range[1])] : ['', ''];
+      const ends = range ? [`${range[0]}-01`, lastDay(range[1])] : ['', ''];
       // Writing the same date again would throw away what is being typed.
       [from, to].forEach(({ control }, i) => {
-        if (control.value !== dates[i] || control.validity.badInput) control.value = dates[i];
+        if (control.value !== ends[i] || control.validity.badInput) control.value = ends[i];
       });
     }
     for (const node of choices) node.setAttribute('aria-pressed', String(node.dataset.period === choice));
     const unfinished = [from, to].map(({ control }) => (
-      control.validity.badInput || (control.value !== '' && control.value < '1000')
+      control.validity.badInput || (control.value !== '' && !isPlausible(control.value))
         ? 'Enter the whole date, or leave it empty.' : null));
     const [start, end] = [from.control.value, to.control.value];
     const reversed = !unfinished.some(Boolean) && start && end && start > end;
@@ -379,45 +385,24 @@ export function createSection({ body, go, detail }) {
   const place = el('div');
   body.append(el('div', { class: 'calendar-page' }, el('h1', { class: 'calendar-title' }, 'CALENDAR'), place));
 
-  let reading = false;
-  let again = false;
-
-  // Signing in can bring hundreds of records at once: whatever comes in during a reading is
-  // answered by a single one after it.
-  async function load() {
-    if (reading) {
-      again = true;
-      return;
-    }
-    reading = true;
-    const slow = setTimeout(() => !list && place.replaceChildren(loading()), PATIENCE);
-    try {
-      do {
-        again = false;
-        const standing = await arrival(); // first, so that it is never ahead of the list
-        const read = await journals.list();
-        if (gone) return;
-        [list, state] = [read, standing];
-        byDate = new Map(list.map((journal) => [journal.date, journal]));
-      } while (again);
+  const load = createReader({
+    place,
+    what: 'The calendar',
+    patience: PATIENCE,
+    isGone: () => gone,
+    async read() {
+      const standing = await arrival(); // first, so that it is never ahead of the list
+      return [await journals.list(), standing];
+    },
+    take(found) {
+      [list, state] = found;
+      byDate = new Map(list.map((journal) => [journal.date, journal]));
+    },
+    show() {
       render();
       if (!content.isConnected) place.replaceChildren(content);
-    } catch (error) {
-      if (gone) return;
-      if (list) {
-        console.error('AEVUM: the calendar could not be brought up to date.', error);
-        notify('The calendar could not be brought up to date.', { error: true });
-      } else {
-        place.replaceChildren(errorState(error, () => {
-          place.replaceChildren();
-          load();
-        }));
-      }
-    } finally {
-      clearTimeout(slow);
-      reading = false;
-    }
-  }
+    },
+  });
 
   // ---------- The clock ----------
 
@@ -436,7 +421,8 @@ export function createSection({ body, go, detail }) {
   const seen = () => !document.hidden && watchClock();
 
   document.addEventListener('visibilitychange', seen);
-  const unsubscribe = subscribe(load);
+  // Images say nothing of a result, and the other records are not shown here at all.
+  const unsubscribe = journalBook.subscribe(({ store }) => store !== 'images' && load());
   const stopArrival = onArrival(load);
   watchClock();
   load();

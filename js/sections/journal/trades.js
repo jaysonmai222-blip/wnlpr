@@ -1,9 +1,10 @@
 // The day's trades: a line each, which opens in place into its form. Everything written saves itself.
 
+import { draftsOf } from '../../data/drafts.js';
 import { TRADE, clean } from '../../data/schema.js';
 import { editMoney, formatMoney, parseMoney } from '../../data/money.js';
 import { doubtR, suggestR } from '../../data/results.js';
-import { button, confirm, el, errorState, field, input, notify, select, textarea, useStyles } from '../../ui.js';
+import { button, confirm, el, errorState, field, input, notify, readLatest, select, textarea, useStyles } from '../../app/ui.js';
 import { createAutosave } from './autosave.js';
 import { meansWords, readData, sayLeftOut } from './clipboard.js';
 import { createGallery } from './gallery.js';
@@ -11,7 +12,7 @@ import { createTagPicker } from './tags.js';
 
 useStyles('trades');
 
-const SESSIONS = ['Asia', 'London', 'New York AM', 'New York PM'];
+export const SESSIONS = ['Asia', 'London', 'New York AM', 'New York PM'];
 const DIRECTIONS = [['', 'Not set'], ['long', 'Long'], ['short', 'Short']];
 const DIRECTION = new Map([['long', 'Long'], ['short', 'Short']]);
 
@@ -44,6 +45,7 @@ function createRow(record, { book, sessionsId, onRemove }) {
   let panel = null; // made when first opened, and kept, so nothing typed is lost by closing
   let form = null;
   let gone = false;
+  const drafts = draftsOf(`trade:${id}`); // what was typed here and cannot be stored
 
   const part = (name) => el('span', { class: `trade-${name}` });
   const parts = Object.fromEntries(['number', 'instrument', 'direction', 'session', 'setup', 'r', 'pnl'].map((name) => [name, part(name)]));
@@ -70,8 +72,9 @@ function createRow(record, { book, sessionsId, onRemove }) {
     const status = pnlCents === null ? 'blank' : ['loss', 'flat', 'gain'][Math.sign(pnlCents) + 1];
     parts.pnl.className = `trade-pnl is-${status}`;
     parts.pnl.textContent = pnlCents === null ? 'Not recorded' : formatMoney(pnlCents, { sign: true });
-    node.classList.toggle('is-wrong', Boolean(form?.invalid));
-    toggle.title = form?.invalid ? 'Something in this trade could not be saved' : '';
+    const isWrong = form ? form.invalid : drafts.any; // also from an earlier visit, before it is opened
+    node.classList.toggle('is-wrong', isWrong);
+    toggle.title = isWrong ? 'Something in this trade is not saved' : '';
   }
 
   function setOpen(open) {
@@ -98,6 +101,7 @@ function createRow(record, { book, sessionsId, onRemove }) {
     const retry = button('Try again', () => form.flush(), { kind: 'quiet', hidden: true });
 
     form = createAutosave({
+      drafts,
       async save(patch, seen) {
         if (gone) return null; // deleted while this was waiting
         const stored = await trades.update(id, patch, { seen });
@@ -219,7 +223,7 @@ function createRow(record, { book, sessionsId, onRemove }) {
     });
     hypothetical.node.classList.add('trade-hypothetical');
 
-    const details = el('details', { class: 'trade-details', open: detailed(known) }, el('summary', {}, 'More details'),
+    const details = el('details', { class: 'trade-details', open: detailed(known) || DETAILS.some(drafts.read) }, el('summary', {}, 'More details'),
       group('Trade', 'trade-short',
         add('session', 'Session', input({ maxLength: 200, list: sessionsId })).node,
         number_('size', 'Position size').node),
@@ -263,6 +267,7 @@ function createRow(record, { book, sessionsId, onRemove }) {
     holder.addEventListener('change', suggest);
     holder.addEventListener('focusout', suggest);
     suggest();
+    if (drafts.any) form.take(known); // others may have written on since
 
     return {
       focus: () => fields.get('instrument').control.focus(),
@@ -275,6 +280,8 @@ function createRow(record, { book, sessionsId, onRemove }) {
         suggest();
       },
       pending: () => form.pending,
+      unsaved: () => form.unsaved,
+      stuck: () => form.stuck,
       async flush() {
         const [stored] = await Promise.all([form.flush(), gallery.idle()]);
         return stored;
@@ -318,10 +325,22 @@ function createRow(record, { book, sessionsId, onRemove }) {
       panel.focus();
     },
     pending: () => panel?.pending() ?? false,
+    get invalid() { return Boolean(form?.invalid); },
+    get stuck() { return panel?.stuck() ?? false; },
+    /** For a trade that is deleted elsewhere while it is written on: all of it, or null if it was not. */
+    unsaved() {
+      const patch = panel?.unsaved() ?? {};
+      if (!Object.keys(patch).length && !drafts.any) return null;
+      const own = Object.keys(TRADE).filter((key) => key !== 'order').map((key) => [key, known[key]]);
+      return { fields: { ...Object.fromEntries(own), ...patch }, drafts: { ...drafts.all() } };
+    },
     flush: async () => panel?.flush() ?? true,
     /** removed: the trade no longer exists, so what is still waiting has nowhere to go. */
     destroy({ removed = false } = {}) {
-      if (removed) gone = true;
+      if (removed) {
+        gone = true;
+        drafts.clear();
+      }
       panel?.destroy();
     },
   };
@@ -331,6 +350,7 @@ export function createTrades({ book, journalId, onCount = () => {} }) {
   const { trades, subscribe } = book;
   const rows = new Map();
   const forgotten = new Set(); // deleted here; an older reading may still hold them
+  let adrift = []; // written on here, and deleted elsewhere just now: perhaps with the whole day
   let gone = false;
   let adding = false;
   let count = null;
@@ -347,6 +367,7 @@ export function createTrades({ book, journalId, onCount = () => {} }) {
     const ids = new Set(current.map((record) => record.id));
     for (const [id, row] of rows) {
       if (ids.has(id)) continue;
+      if (!forgotten.has(id)) adrift.push(row.unsaved());
       row.destroy({ removed: true });
       row.node.remove();
       rows.delete(id);
@@ -367,23 +388,7 @@ export function createTrades({ book, journalId, onCount = () => {} }) {
     }
   }
 
-  let reading = null;
-  let again = false;
-  function refresh() {
-    again = true;
-    reading ??= (async () => {
-      try {
-        while (again && !gone) {
-          again = false;
-          const found = await trades.list(journalId);
-          if (!gone && !again) apply(found);
-        }
-      } finally {
-        reading = null;
-      }
-    })();
-    return reading;
-  }
+  const refresh = readLatest({ read: () => trades.list(journalId), take: apply, isGone: () => gone });
 
   async function load() {
     try {
@@ -431,6 +436,12 @@ export function createTrades({ book, journalId, onCount = () => {} }) {
     node,
     /** Whether anything typed in an open trade is not stored yet. */
     pending: () => [...rows.values()].some((row) => row.pending()),
+    get invalid() { return [...rows.values()].some((row) => row.invalid); },
+    get stuck() { return [...rows.values()].some((row) => row.stuck); },
+    /** The trades that were written on and not stored, for when the whole day is deleted elsewhere. */
+    unsaved: () => [...adrift, ...[...rows.values()].map((row) => row.unsaved())].filter(Boolean),
+    /** The day is still there, so a trade that went was deleted by itself. */
+    settled() { adrift = []; },
     flush: async () => (await Promise.all([...rows.values()].map((row) => row.flush()))).every(Boolean),
     destroy() {
       gone = true;

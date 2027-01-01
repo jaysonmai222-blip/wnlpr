@@ -1,12 +1,12 @@
 // Puts the scene together: measures the screen, has the artwork painted, sets it moving.
 // The name and button are plain HTML and CSS, so they stand even if anything here fails.
 
-import { computeLayout } from './layout.js';
-import { paintTree } from './art/tree.js';
-import { createLeafSprites } from './art/leaf.js';
-import { createMotion } from './motion.js';
-import { createScreens } from './screens.js';
-import { parseAddress } from './router.js';
+import { computeLayout } from './entrance/layout.js';
+import { paintTree } from './entrance/art/tree.js';
+import { createLeafSprites } from './entrance/art/leaf.js';
+import { createMotion } from './entrance/motion.js';
+import { createScreens } from './app/screens.js';
+import { parseAddress } from './app/router.js';
 import { account, isVisitor, onAccount } from './data/whose.js';
 
 // Phone browser bars change the height by less than this as they come and go.

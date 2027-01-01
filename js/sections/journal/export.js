@@ -4,14 +4,15 @@
 
 import { formatDate } from '../../data/dates.js';
 import { formatMoney } from '../../data/money.js';
+import { ENDINGS } from '../../data/pictures.js';
 import { dayResult } from '../../data/results.js';
+import { download, sizeOf } from '../../files/download.js';
 import { createPdf } from '../../files/pdf.js';
 import { createZip } from '../../files/zip.js';
-import { button, el, openDialog } from '../../ui.js';
+import { button, el, openDialog } from '../../app/ui.js';
 import { STATUS, count } from './wording.js';
 
 const SEEN = 100; // pages of a PDF up to which Claude looks at the images in it
-const ENDINGS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
 const TRADE = [['instrument', 'Instrument'], ['direction', 'Direction'], ['r', 'Realized R'], ['session', 'Session'],
   ['size', 'Position size'], ['entry', 'Entry'], ['stop', 'Initial stop loss'], ['target', 'Take profit'], ['exit', 'Exit'],
   ['setup', 'Setup'], ['trigger', 'Entry trigger'], ['confluences', 'Confluences'], ['management', 'Management'],
@@ -52,7 +53,7 @@ async function tell({ trades, images }, journal, number) {
 const AWAY = '[An image that is not on this device yet]';
 
 /** entries: { journal, number }. onstep(n) before each. Both resolve to { blob, away, pages? }. */
-export async function toPdf(book, entries, onstep = () => {}) {
+async function toPdf(book, entries, onstep = () => {}) {
   const pdf = createPdf();
   let away = 0;
   for (const [i, { journal, number }] of entries.entries()) {
@@ -80,7 +81,7 @@ export async function toPdf(book, entries, onstep = () => {}) {
   return { blob: pdf.finish(), away, pages: pdf.pages };
 }
 
-export async function toZip(book, entries, onstep = () => {}) {
+async function toZip(book, entries, onstep = () => {}) {
   const words = [];
   const files = [];
   let away = 0;
@@ -105,20 +106,13 @@ export async function toZip(book, entries, onstep = () => {}) {
   return { blob: await createZip([text, ...files]), away };
 }
 
-function save(blob, name) {
-  const url = URL.createObjectURL(blob);
-  const link = el('a', { href: url, download: name, hidden: true });
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
-}
-
-const sizeOf = ({ size }) => (size < 1e6 ? `${Math.ceil(size / 1e3)} KB` : `${(size / 1e6).toFixed(1)} MB`);
+let sheet = null; // the one dialog of this, however often its button was pressed
 
 /** only: the id of the one backtest to export; all of them without it. */
 export function openExport({ book, only }) {
-  const { body } = openDialog({ title: only ? 'Export this backtest' : 'Export backtests' });
+  if (sheet?.open) return;
+  const { dialog, body } = openDialog({ title: only ? 'Export this backtest' : 'Export backtests' });
+  sheet = dialog;
   const state = el('p', { class: 'ui-text journal-export-state', role: 'status' });
   const choices = [];
   let busy = false;
@@ -136,7 +130,7 @@ export function openExport({ book, only }) {
         state.textContent = entries.length > 1 ? `Adding ${n} of ${entries.length}…` : 'Preparing the file…';
       });
       const name = only ? `aevum-backtest-${entries[0].number}.${ending}` : `aevum-backtests.${ending}`;
-      save(blob, name);
+      download(blob, name);
       state.textContent = [
         `Saved ${name}, ${pages ? `${count(pages, 'page')}, ` : ''}${sizeOf(blob)}.`,
         away && `${count(away, 'image')} had not reached this device yet and ${away === 1 ? 'is' : 'are'} missing.`,

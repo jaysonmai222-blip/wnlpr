@@ -1,7 +1,7 @@
 // The main screen: the name at the top left and four panels on the same sheet of paper.
 // It is built out of sight; reveal() brings it in once the descent has arrived.
 
-import { accountLink } from './account/door.js';
+import { accountLink } from '../account/door.js';
 import { ARROW, brandLetters, drawing } from './marks.js';
 
 export const SECTIONS = [
@@ -23,7 +23,7 @@ export const SECTIONS = [
   {
     id: 'refinement',
     title: 'REFINEMENT',
-    description: 'Performance analytics, execution, discipline, and improvement.',
+    description: 'Execution and discipline. Still being prepared.',
   },
 ];
 

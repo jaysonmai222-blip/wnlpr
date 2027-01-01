@@ -3,6 +3,9 @@
 
 import { invalid } from './schema.js';
 
+/** The formats we accept, and how the names of such files end. */
+export const ENDINGS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
+
 const LARGEST = 15 * 1024 * 1024;
 const REFUSED = 'Only PNG, JPEG, WebP and GIF images can be added.';
 

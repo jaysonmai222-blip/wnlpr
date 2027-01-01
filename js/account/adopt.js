@@ -4,7 +4,7 @@
 import { ask, openDatabase, write } from '../data/database.js';
 import { BOOKS } from '../data/schema.js';
 import { DEVICE, account } from '../data/whose.js';
-import { mergeJournals, ownImages } from './merge.js';
+import { mergeJournals, ownImages } from '../data/merge.js';
 
 const MARK = () => `aevum-brought-${account.id}`;
 

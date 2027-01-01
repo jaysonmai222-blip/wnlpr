@@ -6,7 +6,7 @@
 .expenses-heading:focus { outline: none; } /* it takes the focus only when a pressed button has gone */
 
 .expenses-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1.25rem 2rem; }
-.expenses-title { margin: 0; font: 400 clamp(1.375rem, calc(1rem + 1vw), 1.9375rem) / 44px var(--serif); letter-spacing: .17em; }
+.expenses-title { margin: 0; font: 400 var(--title) / 44px var(--serif); letter-spacing: .17em; }
 
 /* ---------- Totals ---------- */
 
@@ -32,7 +32,7 @@
 /* ---------- Heading and filters ---------- */
 
 .expenses-history-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1.25rem; }
-.expenses-heading { margin: 0; font: 400 1.25rem / 1.4 var(--serif); letter-spacing: .06em; }
+:is(.expenses-heading, .performance-heading) { margin: 0; font: 400 1.25rem / 1.4 var(--serif); letter-spacing: .06em; }
 .expenses-count { color: var(--flat); font-size: .875rem; }
 .expenses .expenses-toggle { display: none; }
 
@@ -78,6 +78,9 @@
 .expenses-row-actions .ui-button { min-width: 44px; color: var(--flat); font-size: .8125rem; letter-spacing: .02em; }
 .expenses-row-actions .ui-button:focus-visible { outline-offset: -3px; } /* the row cuts off what reaches past it */
 
+.expenses-hidden { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .9rem; margin-top: 1rem !important; }
+.expenses-hidden > span { min-width: 0; overflow-wrap: anywhere; }
+
 .expenses-aside { padding-top: 2.5rem !important; color: var(--flat); font-size: .875rem; }
 
 @media (hover: hover) {
@@ -88,6 +91,8 @@
 /* ---------- The sheet for one record ---------- */
 
 .expenses-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.1rem 1.25rem; }
+.expenses-begun { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .9rem; grid-column: 1 / -1; margin: -.9rem 0 -.4rem; }
+.expenses-begun[hidden] { display: none; }
 .expenses-hint { grid-column: 1 / -1; margin: -.5rem 0 0; }
 .expenses-hint:empty { display: none; }
 .expenses-form-actions { grid-column: 1 / -1; align-items: center; margin-top: .4rem; }
@@ -148,6 +153,14 @@
 
 @media (max-width: 380px) {
   .expenses-filters, .expenses-form { grid-template-columns: minmax(0, 1fr); }
+
+  /* No room for three buttons beside the words: they go under them. */
+  .expenses-row-meta { grid-area: 2 / 1 / auto / -1; }
+  .expenses-row-actions { grid-area: 3 / 1 / auto / -1; }
+  .expenses-row > .expenses-row-notes { grid-area: 4 / 1 / auto / -1; }
+  .expenses-row.is-long .expenses-row-meta { grid-area: 3 / 1 / auto / -1; }
+  .expenses-row.is-long .expenses-row-actions { grid-area: 4 / 1 / auto / -1; }
+  .expenses-row.is-long > .expenses-row-notes { grid-area: 5 / 1 / auto / -1; }
 }
 
 /* While the records are still being brought in from the account. */

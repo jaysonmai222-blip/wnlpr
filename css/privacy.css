@@ -1,0 +1,22 @@
+/* privacy.html, a page to be read: one sheet, which scrolls as a whole. */
+
+html, body.privacy { height: auto; overflow: visible; }
+body.privacy {
+  min-height: calc(100 * var(--vh));
+  padding: clamp(16px, 5vw, 72px) 16px;
+  background-image: var(--paper-image);
+  color: var(--ink);
+  font: 400 1.0625rem / 1.75 "Kaisei Tokumin", "Hiragino Mincho ProN", "Yu Mincho", Georgia, serif;
+}
+.privacy-sheet { max-width: 42rem; margin: 0 auto; padding: clamp(20px, 6vw, 64px); border: 1px solid rgb(22 19 15 / .24); background: #faf6ec; overflow-wrap: break-word; }
+.privacy h1 { margin: 1.5rem 0 1.25rem; font-size: clamp(1.5rem, 5vw, 2rem); font-weight: 400; line-height: 1.3; letter-spacing: .04em; }
+.privacy h2 { margin: 2.25rem 0 .5rem; font-size: 1.1875rem; font-weight: 400; letter-spacing: .04em; }
+.privacy p { margin: 0 0 .9rem; }
+.privacy ul { margin: 0 0 .9rem; padding-left: 1.15em; }
+.privacy li { margin-bottom: .4rem; }
+.privacy a { color: inherit; text-underline-offset: .3em; }
+.privacy a:hover { color: var(--crimson-deep); }
+.privacy a:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; }
+.privacy .privacy-brand { margin: 0; letter-spacing: .3em; }
+.privacy .privacy-brand a { text-decoration: none; }
+.privacy .privacy-back { margin: 2.5rem 0 0; padding-top: 1.25rem; border-top: 1px solid rgb(22 19 15 / .12); }

@@ -1,16 +1,20 @@
-// Everything asked of Supabase. The rules on its side are in supabase/schema.sql.
+// Everything asked of Supabase. The rules on its side are in supabase/schema.sql and limits.sql.
 
 import { SUPABASE } from '../config.js';
 import { bookOf } from '../data/schema.js';
 import { account } from '../data/whose.js';
-import { checkRows } from './check.js';
+import { checkRows } from '../data/check.js';
 
 const WAIT = 30000; // ms for an answer
 const WAIT_IMAGE = 180000;
 const ROWS = 200; // read at a time; a journal's page can be long
 const FILES = 1000; // listed at a time
 
-/** code: 'offline', 'signed-out', 'day-taken', 'exists', 'gone', 'refused', or 'busy' for one image that had no luck. */
+/**
+ * code: 'offline', 'signed-out', 'day-taken', 'exists', 'gone', 'refused', or 'busy' for one image that had no
+ * luck. 'full' when the account has no room for more, 'large' for too much at once, and 'no-account' when it
+ * has been deleted.
+ */
 export class ServerError extends Error {
   constructor(code, message, cause) {
     super(message, { cause });
@@ -18,6 +22,8 @@ export class ServerError extends Error {
     this.code = code;
   }
 }
+
+export const GONE = 'This account no longer exists. What is in this browser stays here until you remove it.';
 
 let client = null;
 let recovering = false;
@@ -70,6 +76,24 @@ async function token(refused) {
 const isStale = (status, said) => status === 401 || said.statusCode === '401'
   || (said.statusCode === '403' && /jwt|"exp"/i.test(said.message));
 
+const KEPT = 'It is kept in this browser, and the rest is saved as before.';
+
+/** What the limits of an account say, see supabase/limits.sql; null for anything else. */
+function limit(path, status, { code, message }) {
+  if (path.startsWith('/storage/')) {
+    // One's own folder refuses nothing else. Before there were limits it refused nothing at all.
+    return /row-level security/.test(message) ? new ServerError('full',
+      'Your account has no room for more images. What you add is kept in this browser, and the rest is saved as before.') : null;
+  }
+  if (code === 'PT413' && message === 'records full') {
+    return new ServerError('full', `Your account has no room for anything new. ${KEPT}`);
+  }
+  if (status === 413 || (code === '23514' && /records_data_check/.test(message))) {
+    return new ServerError('large', `One entry is too long for your account. ${KEPT}`);
+  }
+  return null;
+}
+
 async function call(path, options = {}, refused = null) {
   const { headers, wait = WAIT, ...rest } = options;
   const bearer = await token(refused);
@@ -86,6 +110,10 @@ async function call(path, options = {}, refused = null) {
   if (response.ok) return response;
   const said = await response.json().catch(() => ({}));
   const detail = new Error(`${response.status} ${said.code ?? said.error ?? ''} ${said.message ?? ''}`);
+  const full = limit(path, response.status, said);
+  if (full) throw Object.assign(full, { cause: detail });
+  if (said.code === '23503') throw new ServerError('no-account', GONE, detail); // nobody is there to own it
+  if (said.code === 'PT409') throw new ServerError('exists', 'Some images are there still.', detail);
   if (said.code === '23505') throw new ServerError('day-taken', 'Another device has written about that day.', detail);
   if (isStale(response.status, said)) {
     if (!refused) return call(path, options, bearer); // once; if no new token is given, token() says who is signed out
@@ -163,19 +191,24 @@ export async function sendImage(id, bytes, type) {
     });
     return true;
   } catch (error) {
-    if (error.code !== 'exists') throw error; // sent before, and the answer was lost
+    // Sent before, and the answer was lost. A full account looks at its room before it looks for the file.
+    if (error.code === 'full' && (await listSome(account.id, 0, id)).some(({ name }) => name === id)) return false;
+    if (error.code !== 'exists') throw error;
     return false;
   }
 }
+
+/** The first files after `offset`, or those with `search` in their names. One without an id is a folder. */
+const listSome = async (prefix, offset = 0, search = '') => (await call('/storage/v1/object/list/images', {
+  method: 'POST', headers: JSON_BODY,
+  body: JSON.stringify({ prefix, search, limit: FILES, offset, sortBy: { column: 'name', order: 'asc' } }),
+})).json();
 
 /** The ids of all images whose files the account has. */
 export async function listImages() {
   const ids = new Set();
   for (let offset = 0; ; offset += FILES) {
-    const got = await (await call('/storage/v1/object/list/images', {
-      method: 'POST', headers: JSON_BODY,
-      body: JSON.stringify({ prefix: account.id, limit: FILES, offset, sortBy: { column: 'name', order: 'asc' } }),
-    })).json();
+    const got = await listSome(account.id, offset);
     for (const { name } of got) ids.add(name);
     if (got.length < FILES) return ids;
   }
@@ -185,8 +218,52 @@ export async function fetchImage(id) {
   return (await call(`/storage/v1/object/authenticated/images/${place(id)}`, { wait: WAIT_IMAGE, cache: 'no-store' })).arrayBuffer();
 }
 
-export async function dropImage(id) {
-  await call('/storage/v1/object/images', {
-    method: 'DELETE', headers: JSON_BODY, body: JSON.stringify({ prefixes: [`${account.id}/${id}`] }),
-  });
+const dropFiles = (names) => call('/storage/v1/object/images', {
+  method: 'DELETE', headers: JSON_BODY, body: JSON.stringify({ prefixes: names }),
+});
+
+export const dropImage = (id) => dropFiles([`${account.id}/${id}`]);
+
+// ---------- Deleting an account ----------
+
+/**
+ * 'there', 'gone', or 'unknown' while supabase/limits.sql has not been run. It is asked as nobody, since
+ * the sign-in of a deleted account ends with it.
+ */
+export async function lookForAccount(id) {
+  let response;
+  try {
+    response = await fetch(`${SUPABASE.url}/rest/v1/rpc/account_is_gone?who=${encodeURIComponent(id)}`, {
+      headers: { apikey: SUPABASE.key }, signal: AbortSignal.timeout?.(WAIT), cache: 'no-store',
+    });
+    if (response.status === 404) return 'unknown';
+    if (response.ok) return (await response.json()) === true ? 'gone' : 'there';
+  } catch (error) {
+    throw new ServerError('offline', 'The account cannot be reached right now.', error);
+  }
+  throw new ServerError('offline', 'The account cannot be reached right now.', new Error(String(response.status)));
+}
+
+/** Takes away the files of all images, some at a time. tell(n) hears how many are gone. */
+export async function dropAllImages(tell) {
+  let gone = 0;
+  async function empty(prefix) {
+    for (let last = ''; ;) { // from the start each time, as those before have gone
+      const got = await listSome(prefix);
+      if (!got.length) return;
+      const names = got.map(({ name }) => `${prefix}/${name}`);
+      if (names[0] === last) throw new ServerError('refused', 'The images could not be removed. Try again in a moment.');
+      [last] = names;
+      const files = names.filter((name, i) => got[i].id);
+      if (files.length) await dropFiles(files);
+      for (const folder of names.filter((name, i) => !got[i].id)) await empty(folder);
+      tell(gone += files.length);
+    }
+  }
+  await empty(account.id);
+}
+
+/** The records and the sign-in, at once. Refused with 'exists' while there are images. */
+export async function dropAccount() {
+  await call('/rest/v1/rpc/delete_account', { method: 'POST', headers: JSON_BODY, body: '{}' });
 }

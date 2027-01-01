@@ -1,8 +1,9 @@
 // The screenshots of a day or of one trade, grouped by what they show.
 
 import { IMAGE_KINDS } from '../../data/store.js';
-import { button, confirm, el, field, input, notify, openDialog, select, useStyles } from '../../ui.js';
+import { button, confirm, el, field, input, notify, openDialog, openPicture, readLatest, sayable, select, setText, useStyles } from '../../app/ui.js';
 import { createAutosave } from './autosave.js';
+import { hasFiles, imageField } from './clipboard.js';
 
 useStyles('trades');
 
@@ -12,7 +13,6 @@ const PLACE = new Map(KINDS.map(([kind], i) => [kind, i]));
 const SETTLE = 120; // ms: a burst of changes is read back once, since reading brings every image along
 
 const inOrder = (a, b) => PLACE.get(a.kind) - PLACE.get(b.kind) || a.order - b.order || a.createdAt - b.createdAt;
-const hasFiles = (event) => [...(event.dataTransfer?.types ?? [])].includes('Files');
 
 /** Also gives idle(), which resolves when nothing is being added any more. */
 export function createGallery({ book: { images, subscribe }, journalId, tradeId = null, title = 'Screenshots' }) {
@@ -26,15 +26,7 @@ export function createGallery({ book: { images, subscribe }, journalId, tradeId 
   // ---------- The parts ----------
 
   const kind = select(KINDS, { class: 'ui-control', value: tradeId ? 'entry' : 'premarket', 'aria-label': 'Kind of the images being added' });
-  const picker = el('input', {
-    type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', multiple: true, hidden: true,
-    'aria-label': `${title}: choose images`,
-    onchange: () => {
-      const files = [...picker.files];
-      picker.value = ''; // so that the same file can be chosen again
-      addFiles(files);
-    },
-  });
+  const picker = imageField(`${title}: choose images`, addFiles);
   const addButton = button('Add images', () => picker.click());
   const progress = el('p', { class: 'gallery-progress', role: 'status' });
   const refused = el('div', { class: 'gallery-refused', role: 'alert' });
@@ -112,23 +104,7 @@ export function createGallery({ book: { images, subscribe }, journalId, tradeId 
     render();
   }
 
-  let reading = null;
-  let again = false;
-  function refresh() {
-    again = true;
-    reading ??= (async () => {
-      try {
-        while (again && !gone) {
-          again = false;
-          const list = await images.list({ journalId, tradeId });
-          if (!gone && !again) take(list);
-        }
-      } finally {
-        reading = null;
-      }
-    })();
-    return reading;
-  }
+  const refresh = readLatest({ read: () => images.list({ journalId, tradeId }), take, isGone: () => gone });
 
   let timer = 0;
   const later = () => {
@@ -141,7 +117,7 @@ export function createGallery({ book: { images, subscribe }, journalId, tradeId 
     try {
       await refresh();
     } catch (error) {
-      if (!gone) refused.replaceChildren(el('p', {}, `The images could not be loaded. ${error.message}`));
+      if (!gone) refused.replaceChildren(el('p', {}, `The images could not be loaded. ${sayable(error)}`));
     }
   }
 
@@ -195,7 +171,7 @@ export function createGallery({ book: { images, subscribe }, journalId, tradeId 
         addButton.focus();
       }, { kind: 'quiet' }));
     }
-    const text = `${file.name || 'The image'} was not added. ${error.message}`;
+    const text = `${file.name || 'The image'} was not added. ${sayable(error)}`;
     refused.querySelector('ul')?.append(el('li', {}, text));
     return text;
   }
@@ -270,7 +246,7 @@ export function createGallery({ book: { images, subscribe }, journalId, tradeId 
       await refresh();
       return true;
     } catch (error) {
-      notify(error.message, { error: true });
+      notify(sayable(error), { error: true });
       return false;
     }
   }
@@ -288,6 +264,8 @@ export function createGallery({ book: { images, subscribe }, journalId, tradeId 
     const removed = new Set();
 
     const img = el('img', { class: 'gallery-large' });
+    const see = el('button', { type: 'button', class: 'ui-see', 'aria-label': 'See it larger', 'data-browse': true,
+      onclick: () => openPicture(el('img', { src: img.src, alt: img.alt })) }, img);
     const where = el('p', { class: 'gallery-where', role: 'status' });
     const back = button('Previous', () => step(-1), { kind: 'quiet', 'data-browse': true });
     const next = button('Next', () => step(1), { kind: 'quiet', 'data-browse': true });
@@ -315,7 +293,7 @@ export function createGallery({ book: { images, subscribe }, journalId, tradeId 
     body.classList.add('gallery-preview');
     body.dataset.gated = ''; // visitors may see an image larger, not change it
     body.append(
-      el('div', { class: 'gallery-stage' }, img, el('div', { class: 'gallery-steps' }, back, where, next)),
+      el('div', { class: 'gallery-stage' }, see, el('div', { class: 'gallery-steps' }, back, where, next)),
       el('div', { class: 'gallery-side' }, words, order, erase),
     );
 
@@ -329,7 +307,7 @@ export function createGallery({ book: { images, subscribe }, journalId, tradeId 
         save: async (patch) => {
           if (!removed.has(subject.id)) await images.update(subject.id, patch);
         },
-        onState: (state, error) => state === 'error' && notify(error.message, { error: true }),
+        onState: (state, error) => state === 'error' && notify(sayable(error), { error: true }),
       });
       const caption = field('Caption', input({ value: subject.caption, maxLength: 200 }));
       kindField = field('Kind', select(KINDS, { value: subject.kind }));
@@ -354,9 +332,9 @@ export function createGallery({ book: { images, subscribe }, journalId, tradeId 
       const mates = ofKind(subject.kind);
       const label = LABEL.get(subject.kind);
       const mate = mates.indexOf(subject);
-      const text = `${label}${mates.length > 1 ? ` ${mate + 1} of ${mates.length}` : ''}`;
-      if (where.textContent !== text) where.textContent = text;
+      setText(where, `${label}${mates.length > 1 ? ` ${mate + 1} of ${mates.length}` : ''}`);
       img.alt = subject.caption || `${label} screenshot`;
+      see.setAttribute('aria-label', `See it larger: ${img.alt}`);
       if (document.activeElement !== kindField.control) kindField.control.value = subject.kind;
       back.hidden = next.hidden = items.length < 2;
       order.hidden = mates.length < 2;
@@ -389,7 +367,7 @@ export function createGallery({ book: { images, subscribe }, journalId, tradeId 
         await refresh();
       } catch (error) {
         removed.delete(target);
-        notify(error.message, { error: true });
+        notify(sayable(error), { error: true });
       }
     }
 

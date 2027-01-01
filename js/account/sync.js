@@ -16,7 +16,7 @@ import { BASES, OUTBOX, ask, bare, read, subscribe, writeQuietly as quietly } fr
 import { BOOKS, EVERYTHING, bookOf, roleOf } from '../data/schema.js';
 import { account } from '../data/whose.js';
 import { absorb } from './absorb.js';
-import { mergeChanges, mergeJournals, mergeTrades, ownImages } from './merge.js';
+import { mergeChanges, mergeJournals, mergeTrades, ownImages } from '../data/merge.js';
 import * as server from './server.js';
 
 const PAUSE = 1200; // ms after a change
@@ -27,12 +27,15 @@ const MOST_ROWS = 100; // in one push
 const MOST_TEXT = 1500000;
 const DAY = 86400000;
 const MINUTE = 60000;
+const LOOK = 5 * MINUTE; // between looks at whether the account is still there, and at a full one for images
+const LEAVING = 'aevum-leaving'; // the id of an account whose deletion has begun here and not ended
 const ALL = [...EVERYTHING, OUTBOX, BASES, 'synced', 'waiting', 'meta'];
 
 // A round belongs to whoever was signed in when it began. If that changes in the middle, nothing of
 // theirs may go into another account or another database.
 let whose = null;
 const ours = (work) => async (...given) => {
+  if (isLeaving()) throw new server.ServerError('leaving', 'Deleting your account was not finished. Open Account to finish it, or to keep your account.');
   if (!whose || account?.id !== whose) throw new server.ServerError('signed-out', 'Sign in again to carry on saving to your account.');
   return work(...given);
 };
@@ -41,15 +44,33 @@ const [pull, pullSome, pullWhole, lastRev, isKept, push, sendImage, fetchImage, 
   'pull', 'pullSome', 'pullWhole', 'lastRev', 'isKept', 'push', 'sendImage', 'fetchImage', 'dropImage', 'listImages']
   .map((name) => ours(server[name]));
 
+/** While an account is being deleted nothing may be sent or put back, in any tab and after any reload. */
+export function isLeaving() {
+  try {
+    return Boolean(account) && localStorage.getItem(LEAVING) === account.id;
+  } catch {
+    return false; // blocked
+  }
+}
+export function setLeaving(isIt) {
+  if (isIt) localStorage.setItem(LEAVING, account.id);
+  else localStorage.removeItem(LEAVING);
+}
+/** Whoever holds it is the only one to speak to the account. */
+export const alone = (work) => (navigator.locks ? navigator.locks.request(`aevum-sync-${account.id}`, work) : work());
+
 // What went wrong with one image only: the rest goes on, and it is tried again in the next round.
-const isPassing = (error) => ['busy', 'refused', 'gone'].includes(error.code);
+const isPassing = (error) => ['busy', 'refused', 'gone', 'full'].includes(error.code);
 
 const random = () => crypto.getRandomValues(new Uint32Array(2)).join();
 
 // ---------- How it stands ----------
 
-/** state: 'idle' | 'working' | 'saved' | 'offline' | 'trouble' | 'signed-out'; left: still to send or fetch. */
-let status = { state: 'idle', left: 0, message: '' };
+/**
+ * state: 'idle' | 'working' | 'saved' | 'offline' | 'trouble' | 'signed-out' | 'gone', when the account was
+ * deleted; left: still to send or fetch; code: of the error behind message, if the account gave one.
+ */
+let status = { state: 'idle', left: 0, message: '', code: '' };
 const watchers = new Set();
 
 export const getStatus = () => status;
@@ -58,7 +79,7 @@ export function watchStatus(watcher) {
   return () => watchers.delete(watcher);
 }
 function tell(next) {
-  status = { ...status, message: '', ...next };
+  status = { ...status, message: '', code: '', ...next };
   for (const watcher of [...watchers]) watcher(status);
 }
 
@@ -421,10 +442,26 @@ const readChange = (name, id) => read([name, OUTBOX, 'synced'], async (store) =>
   };
 });
 
+let noImages = null; // { who, until, error }: no image was let in, so none is sent in vain for a while
+
 /** Resolves to true if something was refused because another device had been there first. */
 async function send(device, problems) {
   const keys = await read([OUTBOX], (store) => ask(store(OUTBOX).getAllKeys()));
   let behind = false;
+  let isFull = false; // nothing new is let in; changes and deletions still are
+  const isNew = ({ base, data }) => base === null && Boolean(data);
+
+  /** What the account has no room for stays here. What was deleted before it ever got there needs no telling. */
+  async function leaveOut({ store: name, id, mark, base, data }, error) {
+    if (error.code === 'full' && base === null && !data) {
+      await writeQuietly([OUTBOX], async (store) => {
+        if ((await ask(store(OUTBOX).get([name, id])))?.mark === mark) await ask(store(OUTBOX).delete([name, id]));
+      });
+      return;
+    }
+    problems.push(error);
+    if (error.code === 'full' && base === null) isFull = true;
+  }
 
   async function deliver(changes) {
     if (!changes.length) return;
@@ -441,9 +478,13 @@ async function send(device, problems) {
         behind = true;
         return;
       }
-      if (error.code !== 'refused') throw error;
-      if (changes.length === 1) problems.push(error);
-      else for (const change of changes) await deliver([change]); // one bad record must not hold up the others
+      if (!['refused', 'full', 'large'].includes(error.code)) throw error;
+      if (changes.length === 1) await leaveOut(changes[0], error);
+      else { // one bad record must not hold up the others
+        for (const change of [...changes].sort((a, b) => isNew(a) - isNew(b))) {
+          if (!(isFull && isNew(change))) await deliver([change]);
+        }
+      }
       return;
     }
     const revs = new Map(accepted.map((each) => [`${each.store} ${each.id}`, each.rev]));
@@ -461,6 +502,7 @@ async function send(device, problems) {
       if (roleOf(store) !== 'images' || data) continue;
       try {
         if (!(await isKept(store, id))) await dropImage(id); // another device may have put it back meanwhile
+        noImages = null; // there is room again
       } catch (error) {
         if (!isPassing(error)) throw error;
         if (error.code === 'gone') continue;
@@ -496,14 +538,19 @@ async function send(device, problems) {
     let length = 0;
     for (const [, id] of keys.filter(([store]) => store === name)) {
       const { bytes, wasGone, ...change } = await readChange(name, id) ?? {};
-      if (!change.id) continue;
+      if (!change.id || (isFull && isNew(change))) continue;
       if (role === 'images' && change.data && !change.isThere) {
         if (!bytes) continue;
+        if (noImages?.who === whose && Date.now() < noImages.until) {
+          problems.push(noImages.error);
+          continue;
+        }
         try {
           // Put back while its file is still there: whoever deleted it may be about to take that away.
           if (!(await sendImage(id, bytes, change.data.type)) && wasGone) await lookAtFiles(MINUTE);
         } catch (error) {
           if (!isPassing(error)) throw error;
+          if (error.code === 'full') noImages = { who: whose, until: Date.now() + LOOK, error };
           problems.push(error);
           continue;
         }
@@ -558,7 +605,8 @@ async function fetchImages(problems) {
   await Promise.all([worker(), worker(), worker()]);
 }
 
-const lookAtFiles = (wait) => writeQuietly(['meta'], async (store) => {
+/** When restoreFiles() is to look again, in ms from now. */
+export const lookAtFiles = (wait) => writeQuietly(['meta'], async (store) => {
   const due = (await ask(store('meta').get('files')))?.value ?? Infinity;
   await ask(store('meta').put({ key: 'files', value: wait < DAY ? Math.min(due, Date.now() + wait) : Date.now() + wait }));
 });
@@ -625,7 +673,22 @@ async function round() {
   }
   await fetchImages(problems);
   if (await restoreFiles()) again = true;
-  if (problems.length) throw problems[0];
+  // A limit is what its owner can do something about, so it is said before anything else.
+  if (problems.length) throw problems.find(({ code }) => code === 'full') ?? problems.find(({ code }) => code === 'large') ?? problems[0];
+}
+
+// A deleted account answers like an empty one for as long as the sign-in lasts, and afterwards like one
+// that is signed out. So it is asked outright: now and then, and at once when something points to it.
+let looked = { who: null, at: 0 };
+const gone = new Set(); // ids; there is no way back from it
+async function isGone(who, code = '') {
+  if (gone.has(who)) return true;
+  const isDue = looked.who !== who || Math.abs(Date.now() - looked.at) > LOOK;
+  if (code === 'offline' || code === 'leaving' || !(isDue || ['no-account', 'full'].includes(code))) return false;
+  const answer = await server.lookForAccount(who).catch(() => null);
+  if (answer) looked = { who, at: Date.now() };
+  if (answer === 'gone') gone.add(who);
+  return answer === 'gone';
 }
 
 let running = null;
@@ -647,23 +710,32 @@ export function sync() {
       const who = account?.id;
       whose = who;
       try {
+        if (gone.has(who)) throw new server.ServerError('no-account', server.GONE);
         tell({ state: 'working' });
-        // One tab at a time.
-        await (navigator.locks ? navigator.locks.request(`aevum-sync-${account.id}`, round) : round());
+        await alone(round); // one tab at a time
+        if (await isGone(who)) throw new server.ServerError('no-account', server.GONE);
         hinder(null);
         tell({ state: 'saved', left: await countLeft() });
       } catch (error) {
-        const state = ['offline', 'signed-out'].includes(error.code) ? error.code : 'trouble';
-        if (account?.id === who) hinder(state);
-        if (state !== 'offline') console.warn('AEVUM: the account could not be brought up to date.', error, error.cause ?? '');
+        const isLost = error.code === 'no-account' || (account?.id === who && await isGone(who, error.code));
+        const state = isLost ? 'gone' : ['offline', 'signed-out'].includes(error.code) ? error.code : 'trouble';
+        if (account?.id === who) hinder(isLost ? 'trouble' : state);
+        if (!['offline', 'gone'].includes(state)) console.warn('AEVUM: the account could not be brought up to date.', error, error.cause ?? '');
         tell({ state, left: await countLeft().catch(() => status.left),
-          message: error.code ? error.message : 'Something could not be saved to your account.' });
+          message: isLost ? server.GONE : error.code ? error.message : 'Something could not be saved to your account.',
+          code: isLost ? 'no-account' : error.code ?? '' });
         again &&= Boolean(account) && account.id !== who; // whoever came after still has theirs to do
       }
     } while (again);
     running = null;
   })();
   return running;
+}
+
+/** When its owner asks for it: also what was held back for a while. */
+export function tryAgain() {
+  noImages = null;
+  return sync();
 }
 
 let started = false;

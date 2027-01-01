@@ -1,36 +1,12 @@
-// The whole of AEVUM together, nothing replaced: node tests/platform.test.cjs [folder for pictures]
-// With a folder it only takes pictures of the empty pages.
+// The whole of AEVUM together, nothing replaced: node tests/platform.test.cjs [words of a name]
 // Enters, goes through every card, writes a day, sees it in the Calendar, keeps the books.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const http = require('node:http');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const { ROOT, HEADERS, ACCOUNTS, at, newContext, newPage, shot, eventually, run } = require('./helpers/web.cjs');
 
-const ROOT = path.join(__dirname, '..');
-const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2' };
-const only = Number(process.env.WIDTH) || 0; // WIDTH=390 for one size alone
-const pictures = process.argv[2];
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
-
-// As the site is served: a script, an image or a request that its policy forbids shows up as an error below.
-const HEADERS = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'))
-  .headers[0].headers.map(({ key, value }) => [key, value]));
-
-const server = http.createServer((request, response) => {
-  const name = new URL(request.url, 'http://x').pathname;
-  if (name === '/js/config.js') { // no accounts: everything stays in the browser
-    response.writeHead(200, { ...HEADERS, 'content-type': 'text/javascript' });
-    response.end("export const SUPABASE = { url: '', key: '' };");
-    return;
-  }
-  const file = path.join(ROOT, name === '/' ? 'index.html' : name);
-  fs.readFile(file, (error, body) => {
-    response.writeHead(error ? 404 : 200, { ...HEADERS, 'content-type': TYPES[path.extname(file)] ?? 'text/plain' });
-    response.end(error ? '' : body);
-  });
-});
 
 const screenIs = (page, name) => page.waitForFunction(
   (wanted) => document.documentElement.dataset.screen === wanted, name, { timeout: 60000 },
@@ -40,22 +16,17 @@ const settled = async (page) => {
   await page.waitForFunction(() => !document.getElementById('dashboard').inert, null, { timeout: 20000 });
 };
 
-async function walk(browser, size) {
+async function walk(size) {
   const label = `${size[0]}`;
-  const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, hasTouch: size[0] < 600 });
-  context.setDefaultTimeout(15000);
+  const context = await newContext({ size, now: null, hasTouch: size[0] < 600 });
   const page = await context.newPage();
   await page.clock.install({ time: new Date('2026-12-15T12:00:00') }); // the day below is in this month
-  const errors = [];
-  page.on('pageerror', (error) => errors.push(String(error)));
-  page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
-  const shot = async (name) => pictures && page.screenshot({ path: path.join(pictures, `${label}-${name}.png`) });
   const fits = async (where) => assert.ok(await page.evaluate(() => {
     const sheet = document.querySelector('.shell-sheet');
     return document.documentElement.scrollWidth <= innerWidth && sheet.scrollWidth <= sheet.clientWidth + 1;
   }), `${where} is wider than ${label}`);
 
-  await page.goto(`http://localhost:${server.address().port}/`);
+  await page.goto(at());
   await page.waitForSelector('.scene.is-painted');
   await page.getByRole('button', { name: 'ENTER' }).click();
   await settled(page);
@@ -66,19 +37,15 @@ async function walk(browser, size) {
     await screenIs(page, 'section');
     await page.getByRole('heading', { level: 1, name: new RegExp(name, 'i') }).waitFor();
     assert.equal(new URL(page.url()).hash, `#${name}`);
-    await page.waitForTimeout(400);
-    await fits(name);
-    await shot(`empty-${name}`);
+    await eventually(() => fits(name));
+    await shot(page, `empty-${label}-${name}`);
     if (i % 2) await page.goBack();
     else await page.locator('.shell-back').click();
     await settled(page);
-    await page.waitForTimeout(500);
   }
 
-  if (pictures) return context.close();
-
   // A day written in the Journal is what the Calendar shows.
-  await page.goto(`http://localhost:${server.address().port}/#calendar/2026-12`);
+  await page.goto(at('#calendar/2026-12'));
   await page.reload();
   const cell = page.locator('[data-date="2026-12-10"]').first();
   await cell.click();
@@ -86,6 +53,7 @@ async function walk(browser, size) {
   await page.waitForFunction(() => location.hash === '#journal/2026-12-10');
   const pnl = page.getByLabel('Realized P&L').first();
   await pnl.fill('350');
+  await page.waitForSelector('.page-sheet[contenteditable="true"]');
   await page.getByRole('textbox', { name: 'Journal page' }).fill('Waited for the sweep.');
   await page.locator('.journal-day input[type=file]').first().setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: PIXEL });
   // Left at once by the menu: what was just typed must not be lost.
@@ -142,9 +110,7 @@ async function walk(browser, size) {
   await cell.waitFor();
   assert.ok(!/200/.test(await cell.innerText()));
 
-  assert.deepEqual(errors, []);
-  await context.close();
-  console.log(`ok  the whole way at ${size.join('x')}`);
+  assert.deepEqual(page.errors, []);
 }
 
 // Safari before 16.4 gives up on a whole file that has a lookbehind in it, and on everything importing it.
@@ -159,19 +125,30 @@ function readable(folder) {
   }
 }
 
-server.listen(0, async () => {
-  const browser = await chromium.launch();
-  try {
-    readable(path.join(ROOT, 'js'));
-    const [, accounts] = fs.readFileSync(path.join(ROOT, 'js/config.js'), 'utf8').match(/url: '(.+?)'/);
-    assert.ok(HEADERS['Content-Security-Policy'].includes(accounts), 'the policy in vercel.json forbids the accounts of js/config.js');
-    // One after the other: the drawing is done by the processor here.
-    for (const size of [[1440, 900], [390, 844]].filter(([w]) => !only || w === only)) await walk(browser, size);
-  } catch (error) {
-    console.error(error);
-    process.exitCode = 1;
-  } finally {
-    await browser.close();
-    server.close();
-  }
-});
+const tests = {
+  'Safari 15.4 can read every script': () => readable(path.join(ROOT, 'js')),
+
+  'the policy in vercel.json allows the accounts of js/config.js': () => (
+    assert.ok(HEADERS['Content-Security-Policy'].includes(ACCOUNTS))),
+
+  'the whole way at 1440x900': () => walk([1440, 900]),
+  'the whole way at 390x844': () => walk([390, 844]),
+
+  async 'the page about privacy reads at every width, with the headers of the site and no script'() {
+    for (const width of [320, 390, 1440]) {
+      const page = await newPage({ size: [width, 800] });
+      const wrong = [];
+      page.on('console', (message) => wrong.push(message.text()));
+      await page.goto(at('privacy.html'));
+      const { over, scrolls, scripts } = await page.evaluate(() => {
+        scrollTo(0, 400);
+        return { over: document.documentElement.scrollWidth - innerWidth, scrolls: scrollY > 0, scripts: document.scripts.length };
+      });
+      assert.deepEqual([over <= 0, scrolls, scripts, wrong], [true, true, 0, []]);
+      await page.evaluate(() => scrollTo(0, 0));
+      await shot(page, `privacy-${width}`);
+    }
+  },
+};
+
+run(tests);

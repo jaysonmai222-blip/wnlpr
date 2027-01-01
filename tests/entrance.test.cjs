@@ -1,46 +1,15 @@
 // Walks from the entrance to the dashboard in a real browser: node tests/entrance.test.cjs
-// Needs Playwright, which only this test uses; the site itself depends on nothing.
 
 const assert = require('node:assert/strict');
-const { AsyncLocalStorage } = require('node:async_hooks');
-const fs = require('node:fs');
-const http = require('node:http');
-const os = require('node:os');
-const path = require('node:path');
-const { chromium } = require('playwright');
+const { NOWHERE, at, newPage, script, expect, becomes, run } = require('./helpers/web.cjs');
 
-const ROOT = path.join(__dirname, '..');
-// Painting is heavy and the descent is timed, so one core is left free and three is the most.
-const AT_ONCE = Math.max(1, Math.min(3, os.availableParallelism() - 1));
-const TYPES = {
-  '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2',
-};
 const CARDS = [
   ['Journal', 'Trades and daily observations.'],
   ['Calendar', 'Trading history and daily activity.'],
   ['Expenses', 'Prop firms, fees, subscriptions, and payouts.'],
-  ['Refinement', 'Performance analytics, execution, discipline, and improvement.'],
+  ['Refinement', 'Execution and discipline. Still being prepared.'],
 ];
 const SIZES = [[1440, 900], [390, 844], [844, 390], [320, 568]];
-
-const server = http.createServer((request, response) => {
-  const name = new URL(request.url, 'http://x').pathname;
-  if (name === '/js/config.js') { // no accounts, except where a test turns them on
-    response.writeHead(200, { 'content-type': 'text/javascript' });
-    response.end("export const SUPABASE = { url: '', key: '' };");
-    return;
-  }
-  const file = path.join(ROOT, name === '/' ? 'index.html' : name);
-  fs.readFile(file, (error, body) => {
-    response.writeHead(error ? 404 : 200, { 'content-type': TYPES[path.extname(file)] ?? 'text/plain' });
-    response.end(error ? '' : body);
-  });
-});
-
-let browser;
-let address;
-// Holds the browser contexts of the test under way, to close when it ends.
-const running = new AsyncLocalStorage();
 
 // Counts the descents as they are played, without changing them.
 const COUNTED = `
@@ -55,24 +24,13 @@ const COUNTED = `
     return descent;
   }`;
 
-async function open({ size = [1440, 900], descent = COUNTED, wait = 'painted', accounts, search = '', ...options } = {}) {
-  const context = await browser.newContext({
-    viewport: { width: size[0], height: size[1] }, ...options,
-  });
-  running.getStore().push(context);
-  const page = await context.newPage();
-  page.errors = [];
-  page.on('pageerror', (error) => page.errors.push(String(error)));
-  page.on('console', (message) => message.type() === 'error' && page.errors.push(message.text()));
-  await page.route(/\/js\/descent\.js$/, (route) => (descent === null
-    ? route.abort()
-    : route.fulfill({ contentType: 'text/javascript', body: descent })));
+async function open({ descent = COUNTED, wait = 'painted', accounts, search = '', ...options } = {}) {
+  const page = await newPage(options);
+  await page.route(/\/js\/entrance\/descent\.js$/, script(descent));
   // What lies behind the cards is fetched ahead, and has a test of its own.
-  await page.route(/\/js\/sections\//, (route) => route.fulfill({
-    contentType: 'text/javascript', body: 'export const createSection = () => ({ destroy() {} });',
-  }));
+  await page.route(/\/js\/sections\//, script('export const createSection = () => ({ destroy() {} });'));
   if (accounts) await turnOnAccounts(page, accounts);
-  await page.goto(address + search, { waitUntil: wait === 'commit' ? 'commit' : 'load' });
+  await page.goto(at(search), { waitUntil: wait === 'commit' ? 'commit' : 'load' });
   if (wait === 'painted') await page.waitForSelector('.scene.is-painted');
   return page;
 }
@@ -80,8 +38,7 @@ async function open({ size = [1440, 900], descent = COUNTED, wait = 'painted', a
 // Accounts at an address that does not exist. `door` is what openDoor() resolves to, `who` is
 // somebody signed in already. The popup and the syncing are stood in for, and only counted.
 async function turnOnAccounts(page, { door = false, who = null }) {
-  const script = (body) => (route) => route.fulfill({ contentType: 'text/javascript', body });
-  await page.route(/\/js\/config\.js$/, script("export const SUPABASE = { url: 'https://accounts.invalid', key: 'x' };"));
+  await page.route(/\/js\/config\.js$/, script(`export const SUPABASE = { url: '${NOWHERE}', key: 'x' };`));
   await page.route(/accounts\.invalid/, (route) => route.abort());
   await page.route(/\/js\/account\/sync\.js$/, script('export const startSync = () => { window.syncs = (window.syncs ?? 0) + 1; };'));
   await page.route(/\/js\/account\/door\.js$/, script(`
@@ -106,13 +63,11 @@ const screenIs = (page, name) => page.waitForFunction(
 async function arrived(page) {
   await screenIs(page, 'dashboard');
   await page.waitForFunction(() => !document.getElementById('dashboard').inert, null, { timeout: 8000 });
-  await page.waitForTimeout(300);
-  const state = await page.evaluate(() => ({
+  await becomes(() => page.evaluate(() => ({
     scene: getComputedStyle(document.querySelector('.scene')).display,
     canvases: [...document.querySelectorAll('.scene canvas')].reduce((sum, c) => sum + c.width, 0),
     focus: document.getElementById('dashboard').contains(document.activeElement),
-  }));
-  assert.deepEqual(state, { scene: 'none', canvases: 0, focus: true });
+  })), { scene: 'none', canvases: 0, focus: true });
 }
 
 async function checkCards(page) {
@@ -124,12 +79,11 @@ async function checkCards(page) {
     from = text.indexOf(line.toLowerCase(), at);
     assert.ok(from >= 0, `the description of ${title} is missing`);
     // Faded in, not merely present.
-    const seen = await page.getByText(line).first().evaluate((el) => {
+    await becomes(() => page.getByText(line).first().evaluate((el) => {
       let opacity = 1;
       for (let e = el; e; e = e.parentElement) opacity *= getComputedStyle(e).opacity;
-      return opacity;
-    });
-    assert.ok(seen > 0.3, `${title} was not revealed`);
+      return opacity > 0.3;
+    }), true, `${title} was not revealed`);
   }
 }
 
@@ -187,7 +141,7 @@ const tests = {
       const context = new OffscreenCanvas(40, 40).getContext('2d', { willReadFrequently: true });
       const out = [];
       for (const image of images) {
-        const blob = await (await fetch(`data:image/png;base64,${image}`)).blob();
+        const blob = new Blob([Uint8Array.from(atob(image), (char) => char.charCodeAt(0))]);
         context.drawImage(await createImageBitmap(blob), 0, 0);
         const { data } = context.getImageData(0, 0, 40, 40);
         const pixels = [];
@@ -259,6 +213,7 @@ const tests = {
   },
 
   async 'a broken descent still arrives'() {
+    expect(/descent/);
     const broken = {
       missing: null,
       throwing: 'export function createDescent() { throw new Error("broken"); }',
@@ -278,9 +233,10 @@ const tests = {
   },
 
   async 'without a dashboard, ENTER stays at the entrance'() {
+    expect(/dashboard\.js/);
     const bare = await (await open()).context().newPage();
-    await bare.route(/\/js\/dashboard\.js$/, (route) => route.abort());
-    await bare.goto(address);
+    await bare.route(/\/js\/app\/dashboard\.js$/, (route) => route.abort());
+    await bare.goto(at());
     await bare.waitForSelector('.scene.is-painted');
     await bare.click('.enter');
     await bare.waitForTimeout(1000);
@@ -410,37 +366,4 @@ for (const size of SIZES) {
   };
 }
 
-(async () => {
-  // Words after the file name pick out the tests that contain all of them.
-  const words = process.argv.slice(2).join(' ').toLowerCase().split(/\s+/);
-  const queue = Object.entries(tests)
-    .filter(([name]) => words.every((word) => name.toLowerCase().includes(word)));
-  if (!queue.length) {
-    console.log('no test has that in its name');
-    process.exitCode = 1;
-    return;
-  }
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  address = `http://127.0.0.1:${server.address().port}/`;
-  browser = await chromium.launch();
-  let failed = 0;
-  await Promise.all(Array.from({ length: AT_ONCE }, async () => {
-    while (queue.length) {
-      const [name, run] = queue.shift();
-      const start = Date.now();
-      const contexts = [];
-      try {
-        await running.run(contexts, run);
-        console.log(`ok    ${name} (${((Date.now() - start) / 1000).toFixed(1)} s)`);
-      } catch (error) {
-        failed++;
-        console.log(`FAIL  ${name}\n      ${error.stack.split('\n').slice(0, 14).join('\n      ')}`);
-      }
-      await Promise.all(contexts.map((context) => context.close()));
-    }
-  }));
-  await browser.close();
-  server.close();
-  console.log(failed ? `${failed} failed` : 'all passed');
-  process.exitCode = failed ? 1 : 0;
-})();
+run(tests);

@@ -1,10 +1,10 @@
 // Moves between the screens. From the entrance to the dashboard: entrance -> descending ->
 // dashboard, one way, once. From there to the sections and back, as often as wanted: a card
-// that is pressed is zoomed into, js/zoom.js; everything else is a short fade.
+// that is pressed is zoomed into, js/app/zoom.js; everything else is a short fade.
 // The current screen is kept on <html data-screen>. Whatever breaks on the way, the visitor
 // still arrives; only without a dashboard to arrive at do they stay.
 
-import { TITLES, WITHIN, createRouter, same } from './router.js';
+import { TITLES, WITHIN, calledNow, createRouter, onCalled, parseAddress, same } from './router.js';
 import { zoomInto } from './zoom.js';
 
 const ARRIVAL = 2600; // the entrance has settled by now, so heavy work cannot make it stutter
@@ -16,6 +16,35 @@ const HEAD_START = 160; // the same before a zoom, on which it still has time to
 const REVEAL_LIMIT = 4000; // nor may a stalled reveal keep the dashboard out of reach
 
 const root = document.documentElement;
+
+// ---------- Opened at a section's own address ----------
+
+// Every file it takes, asked for at once: found one inside another, they would come one after another.
+// The entrance asks for none of them. tests/ui.test.cjs says when a list is out of date.
+const DATA = ['data/store', 'data/arrival', 'data/pictures', 'data/results', 'data/merge', 'data/earlier'];
+const BOOK = [...DATA, 'data/drafts', ...['books', 'section', 'day', 'autosave', 'lines', 'clipboard', 'listfield', 'page', 'history', 'tags',
+  'trades', 'gallery', 'wording', 'library', 'search', 'create'].map((name) => `sections/journal/${name}`)];
+const BOOK_STYLES = ['journal', 'page', 'trades'];
+const BEHIND = {
+  journal: [BOOK, BOOK_STYLES],
+  backtest: [BOOK, BOOK_STYLES],
+  calendar: [[...DATA, 'sections/journal/wording'], ['calendar']],
+  expenses: [[...DATA, 'data/drafts', 'sections/expenses/performance', 'sections/expenses/curve', 'sections/journal/wording'], ['expenses', 'performance']],
+  refinement: [[], ['refinement']],
+};
+
+function askAhead({ section }) {
+  if (!Object.hasOwn(BEHIND, section)) return;
+  const [scripts, styles] = BEHIND[section];
+  const ask = (given) => document.head.append(Object.assign(document.createElement('link'), given));
+  for (const name of ['app/shell', 'account/gate', `sections/${section}`, ...scripts]) {
+    ask({ rel: 'modulepreload', href: new URL(`../${name}.js`, import.meta.url).href });
+  }
+  for (const name of ['ui', ...styles]) {
+    ask({ rel: 'preload', as: 'style', href: new URL(`../../css/${name}.css`, import.meta.url).href });
+  }
+}
+askAhead(parseAddress(location.hash));
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -34,7 +63,7 @@ export function createScreens({ scene, landing }) {
   const section = document.getElementById('dashboard');
 
   // Loaded apart from the entrance, so that a fault in either cannot take it down.
-  const descentModule = import('./descent.js');
+  const descentModule = import('../entrance/descent.js');
   descentModule.catch(() => {}); // noted when it is needed
   const dashboard = import('./dashboard.js')
     .then(({ createDashboard }) => createDashboard(section, { onpress: press }))
@@ -198,11 +227,12 @@ export function createScreens({ scene, landing }) {
       else setTimeout(resolve, 200);
     });
     openShell().catch(() => {}); // noted when it is needed
-    for (const name of Object.keys(TITLES)) await import(`./sections/${name}.js`).catch(() => {});
+    for (const name of Object.keys(TITLES)) await import(`../sections/${name}.js`).catch(() => {});
   }
 
   async function openShell() {
     const { createShell } = await import('./shell.js');
+    import('./ui.js').then(({ useStyles }) => useStyles('print')).catch(() => {}); // printing can do without
     shell ??= createShell({ go: router.go });
     return shell;
   }
@@ -235,10 +265,24 @@ export function createScreens({ scene, landing }) {
         note('a page could not be reached.', error);
         here = to; // not tried for ever
       }
-      document.title = here.section === 'dashboard' ? 'AEVUM' : `${TITLES[here.section]} · AEVUM`;
+      entitle();
     }
     moving = false;
   }
+
+  // Each day by its own name, so that tabs, bookmarks and the history can be told apart.
+  async function entitle() {
+    const { section: name, detail } = here;
+    const put = (words) => { document.title = words ? `${words} · AEVUM` : 'AEVUM'; };
+    if (name === 'dashboard') return put('');
+    put(calledNow() || TITLES[name]);
+    if (calledNow() || !['journal', 'calendar'].includes(name) || !detail) return undefined;
+    const { formatDate, isDate, isMonth } = await import('../data/dates.js');
+    const day = name === 'journal' ? isDate(detail) && formatDate(detail) : isMonth(detail) && formatDate(detail, 'month');
+    if (day && here.detail === detail && here.section === name && !calledNow()) put(`${TITLES[name]}, ${day}`);
+    return undefined;
+  }
+  onCalled(() => { if (here && here.section !== 'dashboard' && !moving) entitle(); });
 
   const turnedBack = () => router.address().section === 'dashboard';
 

@@ -13,6 +13,17 @@ export const TITLES = {
 /** Pages that have no card and no place in the header, and the section they are reached from. */
 export const WITHIN = { backtest: 'journal' };
 
+let called = { hash: null, words: '' };
+let onname = () => {};
+
+/** For a section: what it shows at the address as it is now, for the title of the browser's tab. */
+export function callThis(words) {
+  called = { hash: location.hash, words };
+  onname();
+}
+export const calledNow = () => (called.hash === location.hash ? called.words : '');
+export const onCalled = (listener) => { onname = listener; };
+
 const HOME = { section: 'dashboard', detail: '' };
 
 export function parseAddress(hash) {

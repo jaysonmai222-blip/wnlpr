@@ -1,7 +1,7 @@
 // Writing that saves itself. A form gathers what has changed and stores only that, so
 // nothing already recorded is ever written over with something older.
 
-import { mergeLists, weave } from '../../account/merge.js';
+import { mergeLists, weave } from '../../data/merge.js';
 import { follow } from './lines.js';
 
 const PAUSE = 500; // ms after the last keystroke
@@ -50,18 +50,22 @@ function linesIn(control) {
  * onState('waiting' | 'saving' | 'saved' | 'error', error) tells the page how it stands.
  *
  * bind(field, 'notes') or bind(field, 'premarket.bias', { parse }): field is what field() in
- * js/ui.js returned. parse(text) may throw; its message is shown at the field, what was
+ * js/app/ui.js returned. parse(text) may throw; its message is shown at the field, what was
  * recorded before stays, and the rest of the form still saves.
  * With `value`, what is stored in it now, the field is a text area that is also followed: what others write
  * appears in it line by line, without touching the line being typed. list(path, value, show) does that
  * for a list, and hold(path, part) for anything else. take(record) hands in what is stored now.
- * set(path, value) is for anything that is not a text control. flush() saves now, and
- * resolves to true if everything on the page is stored.
+ * set(path, value) is for anything that is not a text control, and refuse(path, value, field, message) for
+ * when that cannot be stored. flush() saves now, and resolves to true if everything on the page is stored.
+ *
+ * drafts, from draftsOf() in js/data/drafts.js, keeps what cannot be stored: bind() puts it back in its
+ * field, marked. Each is { text, base }; base is what a held part was written on.
  */
-export function createAutosave({ save, onState = () => {} }) {
+export function createAutosave({ save, onState = () => {}, drafts = null }) {
   let patch = {};
   let timer = 0;
   let running = null;
+  let onTheWay = {}; // what is being stored right now
   let first = null; // when the oldest change in the patch was made
   let composing = false; // a word is being put together with an input method
   let draining = false; // the run goes on until nothing is left
@@ -80,6 +84,11 @@ export function createAutosave({ save, onState = () => {} }) {
   const isEmpty = () => Object.keys(patch).length === 0;
 
   function set(path, value, pause = 0) {
+    if (wrong.has(path)) {
+      wrong.get(path).setError(null);
+      wrong.delete(path);
+      drafts?.drop(path);
+    }
     held.get(path)?.wrote?.(value);
     const [group, key] = path.split('.');
     if (key) patch[group] = { ...patch[group], [key]: value };
@@ -109,6 +118,14 @@ export function createAutosave({ save, onState = () => {} }) {
       delete patch[group][key];
       if (!Object.keys(patch[group]).length) delete patch[group];
     }
+  }
+
+  /** What is typed cannot be stored. Without a message nothing is said about it yet. */
+  function refuse(path, text, field, message) {
+    unset(path);
+    wrong.set(path, field);
+    drafts?.keep(path, { text, base: held.get(path)?.base });
+    if (message) field.setError(message);
   }
 
   /** part.take(base, theirs) puts in what changed from one to the other, or returns false if that has to wait. */
@@ -147,6 +164,7 @@ export function createAutosave({ save, onState = () => {} }) {
           continue;
         }
         part.base = theirs;
+        if (wrong.has(path)) drafts?.keep(path, { text: part.value(), base: theirs });
         if (read(patch, path) !== undefined) set(path, part.value(), PAUSE); // it was written on the old one
       }
     }
@@ -160,27 +178,31 @@ export function createAutosave({ save, onState = () => {} }) {
       control.value = stored;
       hold(path, { base: stored, ...linesIn(control) });
     }
-    control.addEventListener(control.localName === 'select' || control.type === 'date' ? 'change' : 'input', () => {
+    const written = () => {
       let value;
       try {
         value = parse(control.value);
       } catch (error) {
-        unset(path);
-        wrong.set(path, field);
         // Half a number is not a mistake yet: it is pointed out on leaving the field.
-        if (document.activeElement !== control) field.setError(error.message);
+        refuse(path, control.value, field, document.activeElement !== control && error.message);
         return;
       }
-      wrong.delete(path);
       field.setError(null);
       set(path, value, PAUSE);
-    });
+    };
+    control.addEventListener(control.localName === 'select' || control.type === 'date' ? 'change' : 'input', written);
     control.addEventListener('blur', () => {
       if (wrong.has(path)) {
         try { parse(control.value); } catch (error) { field.setError(error.message); }
       }
       flush();
     });
+    const draft = drafts?.read(path);
+    if (draft) {
+      control.value = draft.text;
+      if (held.has(path)) held.get(path).base = draft.base; // take() adds what others have written since
+      written();
+    }
     return field;
   }
 
@@ -209,6 +231,7 @@ export function createAutosave({ save, onState = () => {} }) {
   async function saveOnce() {
     const sending = patch;
     patch = {};
+    onTheWay = sending;
     first = null;
     onState('saving');
     let stored;
@@ -216,6 +239,7 @@ export function createAutosave({ save, onState = () => {} }) {
       stored = await save(sending, seenBy(sending));
       failed = false;
     } catch (error) {
+      onTheWay = {};
       patch = merge(sending, patch); // kept, and tried again with the next change
       failed = true;
       const field = error.field && [...wrong].find(([path]) => path === error.field)?.[1];
@@ -223,6 +247,7 @@ export function createAutosave({ save, onState = () => {} }) {
       onState('error', error);
       return;
     }
+    onTheWay = {};
     edition += 1;
     for (const [path, part] of held) part.base = read(sending, path) ?? part.base;
     if (stored) take(stored, edition, { own: true });
@@ -269,8 +294,13 @@ export function createAutosave({ save, onState = () => {} }) {
     for (const type of COMPOSING) document.removeEventListener(type, compose);
   }
 
-  return { bind, hold, list, set, take, flush, destroy, get invalid() { return wrong.size > 0; },
+  return { bind, hold, list, set, refuse, take, flush, destroy, get invalid() { return wrong.size > 0; },
+    isWrong: (path) => wrong.has(path),
+    /** What can be stored and is not yet, as a patch. */
+    get unsaved() { return merge(onTheWay, patch); },
     get edition() { return edition; },
+    /** Something that can be stored is not stored yet; after flush(), because it failed. */
+    get stuck() { return running !== null || !isEmpty(); },
     /** Something typed here is not in the store yet. */
     get pending() { return wrong.size > 0 || running !== null || !isEmpty(); } };
 }

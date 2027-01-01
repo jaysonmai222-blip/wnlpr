@@ -165,7 +165,7 @@
 .gallery-add { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; padding: 1rem; border: 1px dashed var(--line); transition: background-color .3s ease-out; }
 .gallery-add > select { width: 13rem; }
 .gallery-add > .ui-hint { margin: 0; }
-.gallery.is-over .gallery-add { border-color: var(--ink); background: rgb(255 253 246 / .7); }
+.gallery.is-over .gallery-add { border-color: var(--ink); background: var(--bright); }
 .gallery:focus-visible .gallery-add { border-color: var(--ink); }
 .gallery-progress { margin: .6rem 0 0; color: var(--flat); font-size: .875rem; }
 .gallery-progress:empty { display: none; }

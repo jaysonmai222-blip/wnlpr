@@ -4,7 +4,7 @@
 
 import { OUTBOX, ask, read } from '../data/database.js';
 import { account, onAccount } from '../data/whose.js';
-import { notify } from '../ui.js';
+import { notify } from '../app/ui.js';
 
 // How long changes may wait before it is worth saying, in ms. A tunnel or a sleeping router is nobody's
 // worry; something the account refuses is, if the next round (45 s later) has not put it right.
@@ -15,11 +15,17 @@ const KEY = 'aevum-waiting'; // { id, since }, so that loading the page again do
 const WORDS = {
   'signed-out': [['Sign in again'], 'You are signed out of your account. What you write stays in this browser until you sign in again.'],
   unsent: [['Not saved', 'to account'], 'Your latest changes have not reached your account. They are kept in this browser.'],
+  full: [['Account full'], 'Your account has no room left. What is new is kept in this browser.'],
+  gone: [['Account deleted'], 'This account no longer exists. What is in this browser stays here until you remove it.'],
   behind: [['Not up to date'], 'This browser could not be brought up to date with your account.'],
 };
 
+const AT_ONCE = ['signed-out', 'gone', 'full']; // no patience with these: they do not go away by themselves
+
 let trouble = null; // a key of WORDS
 let state = null; // how the last round ended
+let code = ''; // and on what
+let message = ''; // for the notice, where the account has said what is wrong
 let began = null; // the same as under KEY, for a browser that stores nothing
 let timer = 0;
 let turn = 0;
@@ -54,7 +60,7 @@ function sayOnceInside() {
   const root = document.documentElement;
   const say = () => {
     // The account's own popup says it already.
-    if (trouble && !document.querySelector('.account-dialog[open]')) notify(WORDS[trouble][1], { error: true });
+    if (trouble && !document.querySelector('.account-dialog[open]')) notify(message || WORDS[trouble][1], { error: true });
   };
   const isInside = () => ['dashboard', 'section'].includes(root.dataset.screen);
   if (isInside()) say();
@@ -72,7 +78,7 @@ function sayOnceInside() {
 
 function set(next) {
   if (next === trouble) return;
-  const isNew = next && (!trouble || next === 'signed-out');
+  const isNew = next && (!trouble || AT_ONCE.includes(next));
   trouble = next;
   for (const listener of listeners) listener();
   if (isNew) sayOnceInside();
@@ -83,8 +89,8 @@ function set(next) {
 async function judge() {
   const mine = ++turn;
   clearTimeout(timer);
-  if (state === 'signed-out') {
-    set('signed-out');
+  if (state === 'signed-out' || state === 'gone') {
+    set(state);
     return;
   }
   const unsent = state !== 'saved' && await read([OUTBOX], (store) => ask(store(OUTBOX).count())).catch(() => 0);
@@ -96,6 +102,10 @@ async function judge() {
   }
   // Once said it stands until it is over, whatever else goes wrong meanwhile.
   if (trouble === 'signed-out') return;
+  if (code === 'full' && unsent) {
+    set('full');
+    return;
+  }
   const left = since() + PATIENCE[state] - Date.now();
   if (left > 0 && !trouble) timer = setTimeout(judge, left);
   else set(unsent ? 'unsent' : 'behind');
@@ -103,7 +113,9 @@ async function judge() {
 
 function hear(status) {
   if (status.state === 'idle' || status.state === 'working') return; // it is only known at the end of a round
-  state = status.state;
+  if (!account) return; // it has just been left
+  ({ state, code } = status);
+  message = ['full', 'large', 'leaving'].includes(code) ? status.message : '';
   judge();
 }
 

@@ -1,38 +1,15 @@
 // What the headers say when the account is out of reach: node tests/status.test.cjs [words of a name]
-// Pictures go to the folder in SHOTS. The account is a stand-in that answers as the test says:
-// signing in and syncing are the real ones. Needs Playwright, which only the tests use.
+// The account is a stand-in that answers as the test says: signing in and syncing are the real ones.
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const http = require('node:http');
-const path = require('node:path');
-const { chromium } = require('playwright');
+const { NOWHERE, serve, at, newContext, becomes, shot, wait, run } = require('./helpers/web.cjs');
 
-const ROOT = path.join(__dirname, '..');
-const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2' };
-const ACCOUNT = 'https://accounts.invalid';
 const WHO = { id: '00000000-0000-4000-8000-000000000001', email: 'a@b.c' };
 const MINUTE = 60000;
 const NOW = new Date(2026, 11, 15, 12).getTime();
 const SECTIONS = ['journal', 'calendar', 'expenses', 'refinement', 'backtest'];
 
-const server = http.createServer((request, response) => {
-  const name = new URL(request.url, 'http://x').pathname;
-  if (name === '/js/config.js' || name === '/blank') {
-    response.writeHead(200, { 'content-type': name === '/blank' ? 'text/html' : 'text/javascript' });
-    response.end(name === '/blank' ? '<title>blank</title>' : `export const SUPABASE = { url: '${ACCOUNT}', key: 'x' };`);
-    return;
-  }
-  const file = path.join(ROOT, name === '/' ? 'index.html' : name);
-  fs.readFile(file, (error, body) => {
-    response.writeHead(error ? 404 : 200, { 'content-type': TYPES[path.extname(file)] ?? 'text/plain' });
-    response.end(error ? '' : body);
-  });
-});
-
-let browser;
-let address;
-let contexts = [];
+serve({ account: () => ({ url: NOWHERE, key: 'x' }) });
 
 const session = () => {
   const part = (what) => Buffer.from(JSON.stringify(what)).toString('base64url');
@@ -47,13 +24,11 @@ const session = () => {
  * who: 'nobody', 'alive', or 'dead' for an account whose session is gone. The clock is the test's.
  * page.account.answer is 'ok', 'away' (as without a connection) or 'refuses' (whatever it is sent).
  */
-async function open(hash, { who = 'alive', answer = 'ok', size = [1440, 900], unsent = false, wait = '.shell-main' } = {}) {
-  const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, reducedMotion: 'reduce' });
-  contexts.push(context);
-  context.setDefaultTimeout(8000);
+async function open(hash, { who = 'alive', answer = 'ok', unsent = false, wait = '.shell-main' } = {}) {
+  const context = await newContext({ now: null, reducedMotion: 'reduce', ignore: /^Failed to load resource.*accounts\.invalid/ });
   const account = { answer: 'ok', asked: [] };
   let rev = 0;
-  await context.route(`${ACCOUNT}/**`, async (route) => {
+  await context.route(`${NOWHERE}/**`, async (route) => {
     const request = route.request();
     const { pathname } = new URL(request.url());
     account.asked.push(pathname);
@@ -62,14 +37,14 @@ async function open(hash, { who = 'alive', answer = 'ok', size = [1440, 900], un
     if (request.method() === 'OPTIONS') return json({});
     if (account.answer === 'away') return route.abort();
     if (pathname === '/auth/v1/token') return json(session());
+    if (pathname.endsWith('/account_is_gone')) return account.isGone === undefined ? json({ code: 'PGRST202' }, 404) : json(account.isGone);
     if (pathname === '/rest/v1/records') return json([]);
+    if (account.answer === 'full') return json({ code: 'PT413', message: 'records full' }, 413);
     if (account.answer === 'refuses') return json({ message: 'no' }, 400);
     return json(request.postDataJSON().changes.map(({ store, id }) => ({ store, id, rev: rev += 1 })));
   });
   const page = await context.newPage();
   page.account = account;
-  page.errors = [];
-  page.on('pageerror', (error) => page.errors.push(String(error)));
   page.scripts = [];
   page.on('request', (request) => page.scripts.push(new URL(request.url()).pathname));
   await page.clock.install({ time: NOW });
@@ -81,7 +56,7 @@ async function open(hash, { who = 'alive', answer = 'ok', size = [1440, 900], un
       .forEach((node) => notices.push([node.textContent, node.getAttribute('role'), document.documentElement.dataset.screen])))
       .observe(document, { childList: true, subtree: true });
   });
-  await page.goto(`${address}blank`);
+  await page.goto(at('blank'));
   if (who !== 'nobody') await page.evaluate((given) => localStorage.setItem('aevum-account', JSON.stringify(given)), WHO);
   if (who === 'alive') await page.evaluate((given) => localStorage.setItem('aevum-session', JSON.stringify(given)), session());
   if (unsent) {
@@ -89,7 +64,7 @@ async function open(hash, { who = 'alive', answer = 'ok', size = [1440, 900], un
     await write(page);
   }
   account.answer = answer;
-  await page.goto(address + hash);
+  await page.goto(at(hash));
   await page.waitForSelector(wait);
   return page;
 }
@@ -100,20 +75,26 @@ const write = (page) => page.evaluate(async () => {
 });
 const link = (page, where = '.shell-header') => page.locator(`${where} .account-link`);
 const says = (page, words, where = '.shell-header') => page.waitForFunction(
-  ([selector, wanted]) => document.querySelector(selector)?.textContent === wanted, [`${where} .account-link`, words], { timeout: 8000 });
+  ([selector, wanted]) => document.querySelector(selector)?.textContent === wanted, [`${where} .account-link`, words]);
 const text = (page) => link(page).textContent();
 const notices = (page) => page.evaluate(() => notices);
-/** Lets time go by in small steps, so that rounds with their answers come and go as they would. */
+/** Lets time go by in small steps, and after each waits for what it set off: a round comes to its end as it would. */
 async function pass(page, ms, step = 15000) {
   for (let left = ms; left > 0; left -= step) {
     await page.clock.runFor(Math.min(left, step));
-    await page.waitForTimeout(40);
+    let asked = -1;
+    // A round that waits for the clock itself is not waited for.
+    for (let quiet = 0, tries = 0; quiet < 2 && tries < 100; tries += 1) {
+      await wait(10);
+      quiet = asked !== page.account.asked.length || await isSyncing(page) ? 0 : quiet + 1;
+      asked = page.account.asked.length;
+    }
   }
 }
-const syncing = (page, state) => page.waitForFunction(async (wanted) => (
-  (await import('/js/account/sync.js')).getStatus().state === wanted), state, { timeout: 8000 });
-const shot = async (page, name) => process.env.SHOTS && page.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`) });
-
+const isSyncing = (page) => page.scripts.includes('/js/account/sync.js') && page.evaluate(async () => (
+  (await import('/js/account/sync.js')).getStatus().state === 'working'));
+const syncing = (page, state) => becomes(() => page.evaluate(async () => (
+  (await import('/js/account/sync.js')).getStatus().state)), state);
 const tests = {
   async 'a dead session is found out on any section opened directly, and leads to the popup'() {
     for (const name of SECTIONS) {
@@ -143,7 +124,6 @@ const tests = {
       assert.deepEqual(page.errors, []);
       await page.context().close();
     }
-    contexts = [];
   },
 
   async 'on the entrance nothing is said; inside, the dashboard and the sections say it'() {
@@ -220,6 +200,29 @@ const tests = {
     assert.equal(await text(page), 'Account');
   },
 
+  async 'a full account and a deleted one are said at once, in plain words'() {
+    const full = await open('#expenses', { answer: 'full', unsent: true });
+    await says(full, 'Account full');
+    await full.waitForFunction(() => notices.length);
+    await pass(full, 3 * MINUTE);
+    assert.deepEqual((await notices(full)).map(([words]) => /no room for anything new. It is kept in this browser/.test(words)), [true]);
+    full.account.answer = 'ok';
+    await pass(full, MINUTE);
+    assert.equal(await text(full), 'Account');
+
+    const gone = await open('#expenses', { unsent: true });
+    await says(gone, 'Account');
+    await syncing(gone, 'saved');
+    gone.account.isGone = true;
+    await pass(gone, 7 * MINUTE);
+    await says(gone, 'Account deleted');
+    assert.deepEqual((await notices(gone)).map(([words]) => /no longer exists/.test(words)), [true]);
+    const asked = gone.account.asked.length;
+    await pass(gone, 7 * MINUTE);
+    assert.equal(gone.account.asked.length, asked, 'it goes on asking');
+    await shot(gone, 'gone');
+  },
+
   async 'a visitor fetches none of it, and the entrance has nothing more to load'() {
     const visitor = await open('#calendar', { who: 'nobody' });
     await pass(visitor, MINUTE);
@@ -253,26 +256,4 @@ const tests = {
   },
 };
 
-(async () => {
-  const words = process.argv.slice(2).join(' ').toLowerCase().split(/\s+/);
-  const chosen = Object.entries(tests).filter(([name]) => words.every((word) => name.toLowerCase().includes(word)));
-  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
-  address = `http://127.0.0.1:${server.address().port}/`;
-  browser = await chromium.launch();
-  let failed = 0;
-  for (const [name, run] of chosen) {
-    try {
-      await run();
-      console.log(`ok    ${name}`);
-    } catch (error) {
-      failed += 1;
-      console.log(`FAIL  ${name}\n      ${error.stack.split('\n').slice(0, 14).join('\n      ')}`);
-    }
-    await Promise.all(contexts.map((context) => context.close()));
-    contexts = [];
-  }
-  await browser.close();
-  server.close();
-  console.log(chosen.length === 0 ? 'no test has that in its name' : failed ? `${failed} failed` : 'all passed');
-  process.exitCode = failed || !chosen.length ? 1 : 0;
-})();
+run(tests);
