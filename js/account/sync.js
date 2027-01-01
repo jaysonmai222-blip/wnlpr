@@ -5,8 +5,13 @@
 // A round: bring in, send, fetch images. The account refuses whatever this browser has not seen the
 // latest of, so the next round brings that in, puts the two together, and sends the result.
 // What the account last had of a record is kept beside it from its first change here until that change
-// is accepted (BASES), and shows which of the two sides changed what.
+// is accepted (BASES), and shows which of the two sides changed what. Beside it is what was sent of it
+// last, which the account may have taken without our hearing of it.
+//
+// The first time, everything is brought in by portions, so that a broken connection costs little. See
+// bringFirst().
 
+import { BRINGING, hinder, isArriving } from '../data/arrival.js';
 import { BASES, OUTBOX, ask, bare, read, subscribe, writeQuietly as quietly } from '../data/database.js';
 import { BOOKS, EVERYTHING, bookOf, roleOf } from '../data/schema.js';
 import { account } from '../data/whose.js';
@@ -20,6 +25,8 @@ const ROUNDS = 5;
 const SETTLE = 1500; // ms for a deletion to arrive with all that goes with it
 const MOST_ROWS = 100; // in one push
 const MOST_TEXT = 1500000;
+const DAY = 86400000;
+const MINUTE = 60000;
 const ALL = [...EVERYTHING, OUTBOX, BASES, 'synced', 'waiting', 'meta'];
 
 // A round belongs to whoever was signed in when it began. If that changes in the middle, nothing of
@@ -30,8 +37,12 @@ const ours = (work) => async (...given) => {
   return work(...given);
 };
 const writeQuietly = ours(quietly);
-const [pull, pullWhole, push, sendImage, fetchImage, dropImage] = ['pull', 'pullWhole', 'push', 'sendImage', 'fetchImage', 'dropImage']
+const [pull, pullSome, pullWhole, lastRev, isKept, push, sendImage, fetchImage, dropImage, listImages] = [
+  'pull', 'pullSome', 'pullWhole', 'lastRev', 'isKept', 'push', 'sendImage', 'fetchImage', 'dropImage', 'listImages']
   .map((name) => ours(server[name]));
+
+// What went wrong with one image only: the rest goes on, and it is tried again in the next round.
+const isPassing = (error) => ['busy', 'refused', 'gone'].includes(error.code);
 
 const random = () => crypto.getRandomValues(new Uint32Array(2)).join();
 
@@ -51,8 +62,9 @@ function tell(next) {
   for (const watcher of [...watchers]) watcher(status);
 }
 
+/** An image whose file the account does not have is not on its way, so it does not count. */
 export const countLeft = () => read([OUTBOX, 'waiting'], async (store) => (
-  await ask(store(OUTBOX).count()) + await ask(store('waiting').count())));
+  await ask(store(OUTBOX).count()) + (await ask(store('waiting').getAll())).filter(({ missing }) => !missing).length));
 
 // ---------- Bringing in ----------
 
@@ -71,8 +83,10 @@ async function whoAndWhere() {
 }
 
 // What was deleted here while another device was writing on it, not knowing. It is wanted, so it comes
-// back, and with everything that belongs to it, which this browser has let go of.
-async function wanted(rows, device) {
+// back, and with everything that belongs to it, which this browser has let go of. The same for what could
+// not be read until now, and for what was written on while the first portions came (isRest): the
+// portions were without it, so what belongs to it found no place.
+async function wanted(rows, device, isRest) {
   const ids = Object.fromEntries(BOOKS.flatMap(({ journals, trades }) => [[journals, new Set()], [trades, new Set()]]));
   for (const { store, id, data, device: from } of rows) {
     if (!data || from === device) continue;
@@ -80,25 +94,42 @@ async function wanted(rows, device) {
     if (data.journalId) ids[bookOf(store).journals].add(data.journalId);
     if (data.tradeId) ids[bookOf(store).trades].add(data.tradeId);
   }
-  const deleted = await read([...Object.keys(ids), OUTBOX], async (store) => {
+  const passedOver = new Set(rows.filter(({ aside }) => aside).map(({ store, id }) => `${store} ${id}`));
+  const missed = await read([...Object.keys(ids), OUTBOX, 'synced'], async (store) => {
     const found = [];
     for (const name of Object.keys(ids)) {
       for (const id of ids[name]) {
-        if (!(await ask(store(name).getKey(id))) && await ask(store(OUTBOX).getKey([name, id]))) found.push([name, id]);
+        if (passedOver.has(`${name} ${id}`) || await ask(store(name).getKey(id))) continue;
+        if (isRest || await ask(store(OUTBOX).getKey([name, id])) || (await ask(store('synced').get([name, id])))?.aside) found.push([name, id]);
       }
     }
     return found;
   });
   const back = [];
-  for (const [name, id] of deleted) back.push(...await pullWhole(name, id));
+  for (const [name, id] of missed) back.push(...await pullWhole(name, id));
   return back.map((row) => ({ ...row, back: true }));
 }
 
-/** rows: a later one about the same record counts instead of an earlier one. cursor: how far the account has been read with these rows. */
-function apply(all, device, cursor) {
+// What another device has made of a record began from what was sent last, if all of that is in it: the
+// account had taken it after all, and only the answer was lost. Otherwise it began from the base.
+function beginning({ base, sent }, theirs, role, pictures) {
+  if (!sent) return base;
+  let both = null;
+  if (base) both = mergeChanges(base, sent, theirs, pictures);
+  else if (role === 'journals') both = mergeJournals(theirs, sent, { keptImages: pictures.pictures, otherImages: pictures.pictures });
+  else if (role === 'trades') both = mergeTrades(theirs, sent);
+  return both === theirs ? sent : base;
+}
+
+/**
+ * rows: a later one about the same record counts instead of an earlier one. cursor: how far the account
+ * has been read with these rows. bringing: instead of it, how far the first portions have come.
+ */
+function apply(all, device, { cursor, bringing }) {
   const latest = new Map(all.map((row) => [`${row.store} ${row.id}`, row]));
   const rows = [...latest.values()];
   return writeQuietly(ALL, async (store, changed) => {
+    const isLast = !bringing && await isArriving(store); // with these, all is here
     const heard = new Set(); // what to tell the pages: 'store journalId'
     const say = (name, journalId = '') => heard.add(`${name} ${journalId}`);
     const rebase = (name, id, data) => ask(store(BASES).put({ key: [name, id], data: bare(data) }));
@@ -114,7 +145,11 @@ function apply(all, device, cursor) {
 
     const coming = Object.fromEntries(EVERYTHING.map((name) => [name, []]));
     for (const row of rows) {
-      await ask(store('synced').put({ key: [row.store, row.id], rev: row.rev, gone: !row.data }));
+      await ask(store('synced').put({ key: [row.store, row.id], rev: row.rev, gone: !row.data, ...(row.aside && { aside: true }) }));
+      if (row.aside) continue;
+      // Deleted here since it came, or before it could: nobody has written on it meanwhile, or it would not be in a portion.
+      if (bringing && row.data && coming[row.store] && await ask(store(OUTBOX).getKey([row.store, row.id]))
+        && !(await ask(store(row.store).getKey(row.id)))) continue;
       // Our own, coming back: what is here is the same or newer. The answer to it may have been lost.
       if (row.device === device && await ask(store(OUTBOX).getKey([row.store, row.id]))) {
         if (row.data) await rebase(row.store, row.id, row.data);
@@ -122,11 +157,10 @@ function apply(all, device, cursor) {
       }
       if (row.device !== device || row.back) coming[row.store]?.push(row);
     }
-    const look = async (name, id) => ({
-      here: await ask(store(name).get(id)),
-      unsent: Boolean(await ask(store(OUTBOX).get([name, id]))),
-      base: (await ask(store(BASES).get([name, id])))?.data,
-    });
+    const look = async (name, id) => {
+      const { data: base, sent } = await ask(store(BASES).get([name, id])) ?? {};
+      return { here: await ask(store(name).get(id)), unsent: Boolean(await ask(store(OUTBOX).get([name, id]))), base, sent };
+    };
 
     // Of the images on either page of a day: gone, those that were deleted, so that no page is given a
     // place without its image; edited, those deleted on one side only, and wanted by the other.
@@ -184,7 +218,7 @@ function apply(all, device, cursor) {
       const certain = []; // as the account has them
       const mixed = []; // with something of ours in them
       for (const { id, data } of coming[book.journals]) {
-        const { here, unsent, base } = await look(book.journals, id);
+        const { here, unsent, ...known } = await look(book.journals, id);
         if (!data) {
           if (here && await keep(book.journals, 'journalId', id, here)) continue;
           if (unsent) await settle(book.journals, id);
@@ -198,8 +232,10 @@ function apply(all, device, cursor) {
         let next = data;
         if (here && unsent) {
           const pictures = await imagesOf(id);
+          const shown = { pictures, ...await imagesOn(book.images, here, data) };
+          const base = beginning(known, data, 'journals', shown);
           if (base) {
-            next = mergeChanges(base, here, data, { pictures, ...await imagesOn(book.images, here, data) });
+            next = mergeChanges(base, here, data, shown);
           } else {
             const [kept, other] = here.updatedAt > data.updatedAt ? [here, data] : [data, here];
             next = mergeJournals(kept, other, { keptImages: pictures, otherImages: pictures });
@@ -254,11 +290,14 @@ function apply(all, device, cursor) {
       const moved = (await ask(store('meta').get(`became ${record.journalId}`)))?.value;
       return moved && await ask(store(journals).getKey(moved)) ? moved : null;
     }
+    // While the first portions come: what belongs to a day or trade that was deleted here has to go with it.
+    const isDeletedHere = async (name, id) => Boolean(bringing && id) && !(await ask(store(name).getKey(id)))
+      && Boolean(await ask(store(OUTBOX).getKey([name, id])));
     for (const name of EVERYTHING.filter((each) => roleOf(each) !== 'journals')) {
       const role = roleOf(name);
       const book = bookOf(name);
       for (const { id, data } of coming[name]) {
-        const { here, unsent, base } = await look(name, id);
+        const { here, unsent, ...known } = await look(name, id);
         if (!data) {
           if (here && (role === 'trades' ? await keep(name, 'tradeId', id, here)
             : unsent && (role !== 'images' || here.bytes))) continue;
@@ -273,6 +312,7 @@ function apply(all, device, cursor) {
         let next = data;
         if (here && unsent) {
           const newer = here.updatedAt > data.updatedAt;
+          const base = beginning(known, data, role);
           if (base) next = mergeChanges(base, bare(here), data);
           else if (role === 'trades') next = newer ? mergeTrades(here, data) : mergeTrades(data, here);
           else if (newer) next = here;
@@ -285,6 +325,9 @@ function apply(all, device, cursor) {
           if (lost) { // its day or trade was deleted; whoever made it brings all of it back
             await ask(store(name).delete(id));
             await settle(name, id);
+            if (await isDeletedHere(book.journals, next.journalId) || await isDeletedHere(book.trades, next.tradeId)) {
+              await ask(store(OUTBOX).put({ key: [name, id], mark: random() }));
+            }
             continue;
           }
           if (journalId !== next.journalId) {
@@ -301,12 +344,65 @@ function apply(all, device, cursor) {
       }
     }
 
-    await ask(store('meta').put({ key: 'cursor', value: cursor }));
+    if (bringing) await ask(store('meta').put({ key: BRINGING, ...bringing }));
+    else {
+      if (isLast) changed({ store: 'meta', id: BRINGING });
+      await ask(store('meta').put({ key: 'cursor', value: cursor }));
+      await ask(store('meta').delete(BRINGING));
+    }
     for (const each of heard) {
       const [name, journalId] = each.split(' ');
       changed({ store: name, id: null, ...(journalId && { journalId }) });
     }
   });
+}
+
+// ---------- The first time ----------
+
+// Days before what belongs to them, whichever was written first.
+const STEPS = [...['journals', 'trades', 'images'].map((role) => BOOKS.map((book) => book[role])),
+  EVERYTHING.filter((name) => !roleOf(name))];
+
+// Days coming in that are here already, written before or meanwhile. Two become one with their images at
+// hand, which a day from before there was a page needs; so all that belongs to them comes now.
+async function meeting(rows) {
+  const met = await read(BOOKS.map(({ journals }) => journals), async (store) => {
+    const found = [];
+    for (const { store: name, id, data } of rows) {
+      const book = BOOKS.find(({ journals }) => journals === name);
+      if (!book || !data || !(data.date || !book.oneADay)) continue;
+      if (await ask(store(name).getKey(id)) || (book.oneADay && await ask(store(name).index('date').getKey(data.date)))) found.push([name, id]);
+    }
+    return found;
+  });
+  const whole = [];
+  for (const [name, id] of met) whole.push(...await pullWhole(name, id));
+  return whole;
+}
+
+/**
+ * Brings in what the account held when this began, by portions, each stored together with how far it has
+ * come. Whatever is written on after that moment is left out of every portion, so that they fit together
+ * as if read at once: no two days on one date, no day without the trades it had. It follows in the usual
+ * way, from the rev this resolves to; null if there is nothing to bring in like this.
+ */
+async function bringFirst(device) {
+  const known = await read(['meta', 'synced'], async (store) => (
+    await isArriving(store) ? await ask(store('meta').get(BRINGING)) ?? {} : null));
+  if (!known) return null;
+  let { until, step = 0, rev = 0 } = known;
+  if (until === undefined) {
+    if ((await pullSome(0)).isAll) return null; // it comes in one piece
+    until = await lastRev();
+  }
+  while (step < STEPS.length) {
+    const { rows, isAll } = await pullSome(rev, `&rev=lte.${until}&store=in.(${STEPS[step]})`);
+    const more = step ? [] : (await meeting(rows)).filter((row) => row.rev <= until);
+    [step, rev] = isAll ? [step + 1, 0] : [step, rows.at(-1).rev];
+    await apply([...rows, ...more], device, { bringing: { until, step, rev } });
+    hinder(null);
+  }
+  return until;
 }
 
 // ---------- Sending ----------
@@ -321,6 +417,7 @@ const readChange = (name, id) => read([name, OUTBOX, 'synced'], async (store) =>
     store: name, id, mark: entry.mark, bytes, data: record ? data : null,
     base: known?.rev ?? null,
     isThere: Boolean(known) && !known.gone, // and so, for an image, is its file
+    wasGone: Boolean(known?.gone),
   };
 });
 
@@ -332,6 +429,11 @@ async function send(device, problems) {
   async function deliver(changes) {
     if (!changes.length) return;
     let accepted;
+    await writeQuietly([BASES], async (store) => { // in case the answer never comes
+      for (const { store: name, id, data } of changes.filter((change) => change.data)) {
+        await ask(store(BASES).put({ ...await ask(store(BASES).get([name, id])), key: [name, id], sent: data }));
+      }
+    });
     try {
       accepted = await push(device, changes.map(({ store, id, base, data }) => ({ store, id, base, data })));
     } catch (error) {
@@ -354,9 +456,21 @@ async function send(device, problems) {
         await ask(data ? store(BASES).put({ key: [name, id], data }) : store(BASES).delete([name, id]));
       }
     });
-    for (const { store, id, data } of done) if (roleOf(store) === 'images' && !data) await dropImage(id);
+    const undone = new Set(); // deletions whose file is still there: they stay, and are sent again
+    for (const { store, id, data } of done) {
+      if (roleOf(store) !== 'images' || data) continue;
+      try {
+        if (!(await isKept(store, id))) await dropImage(id); // another device may have put it back meanwhile
+      } catch (error) {
+        if (!isPassing(error)) throw error;
+        if (error.code === 'gone') continue;
+        problems.push(error);
+        undone.add(id);
+      }
+    }
     await writeQuietly([OUTBOX, BASES], async (store) => {
       for (const { store: name, id, mark } of done) {
+        if (undone.has(id)) continue;
         const entry = await ask(store(OUTBOX).get([name, id]));
         if (entry?.mark !== mark) continue; // changed again meanwhile
         await ask(store(OUTBOX).delete([name, id]));
@@ -381,14 +495,15 @@ async function send(device, problems) {
     let batch = [];
     let length = 0;
     for (const [, id] of keys.filter(([store]) => store === name)) {
-      const { bytes, ...change } = await readChange(name, id) ?? {};
+      const { bytes, wasGone, ...change } = await readChange(name, id) ?? {};
       if (!change.id) continue;
       if (role === 'images' && change.data && !change.isThere) {
         if (!bytes) continue;
         try {
-          await sendImage(id, bytes, change.data.type);
+          // Put back while its file is still there: whoever deleted it may be about to take that away.
+          if (!(await sendImage(id, bytes, change.data.type)) && wasGone) await lookAtFiles(MINUTE);
         } catch (error) {
-          if (error.code !== 'refused') throw error;
+          if (!isPassing(error)) throw error;
           problems.push(error);
           continue;
         }
@@ -413,7 +528,8 @@ async function send(device, problems) {
 // ---------- Images ----------
 
 async function fetchImages(problems) {
-  const all = await read(['waiting'], (store) => ask(store('waiting').getAll()));
+  const all = (await read(['waiting'], (store) => ask(store('waiting').getAll())))
+    .filter(({ missing }) => !(Math.abs(Date.now() - missing) < DAY));
   const worker = async () => {
     for (let next = all.shift(); next; next = all.shift()) {
       const { id, store: name = 'images' } = next; // none was noted before there were backtests
@@ -421,8 +537,12 @@ async function fetchImages(problems) {
       try {
         bytes = await fetchImage(id);
       } catch (error) {
-        if (!['gone', 'refused'].includes(error.code)) throw error;
-        problems.push(error);
+        if (!isPassing(error)) throw error;
+        if (error.code !== 'gone') problems.push(error);
+        // No device has sent it, or it was lost. Asked for again when it changes, or after a day.
+        else await writeQuietly(['waiting'], async (store) => {
+          if (await ask(store('waiting').getKey(id))) await ask(store('waiting').put({ id, store: name, missing: Date.now() }));
+        });
         continue;
       }
       await writeQuietly([name, 'waiting'], async (store, changed) => {
@@ -438,24 +558,73 @@ async function fetchImages(problems) {
   await Promise.all([worker(), worker(), worker()]);
 }
 
+const lookAtFiles = (wait) => writeQuietly(['meta'], async (store) => {
+  const due = (await ask(store('meta').get('files')))?.value ?? Infinity;
+  await ask(store('meta').put({ key: 'files', value: wait < DAY ? Math.min(due, Date.now() + wait) : Date.now() + wait }));
+});
+
+// Once a day: puts back the files the account has lost of images that are still here. Resolves to true
+// if there were any; they are then sent like a change, so that the other devices ask for them again.
+async function restoreFiles() {
+  const names = BOOKS.map(({ images }) => images);
+  const { due, here } = await read(['meta', 'synced', 'waiting', OUTBOX, ...names], async (store) => {
+    const time = (await ask(store('meta').get('files')))?.value;
+    if (time > Date.now() && time < Date.now() + 2 * DAY) return { due: false };
+    const ids = [];
+    for (const name of names) {
+      for (const id of await ask(store(name).getAllKeys())) {
+        const known = await ask(store('synced').get([name, id]));
+        if (known && !known.gone && !(await ask(store('waiting').getKey(id))) && !(await ask(store(OUTBOX).getKey([name, id])))) ids.push([name, id]);
+      }
+    }
+    return { due: true, here: ids };
+  });
+  if (!due || !here.length) return false;
+  let isAny = false;
+  try {
+    const there = await listImages();
+    for (const [name, id] of here.filter(([, each]) => !there.has(each))) {
+      const image = await read([name], (store) => ask(store(name).get(id)));
+      if (!image?.bytes || !(await isKept(name, id)) || !(await sendImage(id, image.bytes, image.type))) continue;
+      isAny = true;
+      await writeQuietly([name, OUTBOX, BASES], async (store) => {
+        const now = await ask(store(name).get(id));
+        if (!now || await ask(store(OUTBOX).getKey([name, id]))) return;
+        await ask(store(BASES).put({ key: [name, id], data: bare(now) }));
+        await ask(store(OUTBOX).put({ key: [name, id], mark: random() }));
+      });
+    }
+  } catch (error) {
+    if (!isPassing(error)) throw error;
+    console.warn('AEVUM: the files of the images could not be looked through.', error, error.cause ?? '');
+  }
+  await lookAtFiles(DAY);
+  return isAny;
+}
+
 // ---------- Rounds ----------
 
 async function round() {
   const { device } = await whoAndWhere();
   const problems = [];
+  const first = await bringFirst(device);
   for (let i = 0; ; i += 1) {
-    const { cursor } = await whoAndWhere();
+    const isRest = i === 0 && first !== null;
+    const cursor = isRest ? first : (await whoAndWhere()).cursor;
     const rows = await pull(cursor);
     if (rows.some((row) => !row.data && row.device !== device && ['journals', 'trades'].includes(roleOf(row.store)))) {
       await new Promise((resolve) => { setTimeout(resolve, SETTLE); });
       rows.push(...await pull(rows.at(-1).rev));
     }
-    if (rows.length) await apply([...rows, ...await wanted(rows, device)], device, rows.at(-1).rev);
+    if (rows.length || await read(['meta', 'synced'], isArriving)) {
+      await apply([...rows, ...await wanted(rows, device, isRest)], device, { cursor: rows.at(-1)?.rev ?? cursor });
+    }
     problems.length = 0;
     if (!(await send(device, problems))) break;
     if (i === ROUNDS) throw new Error('The account keeps changing.');
   }
   await fetchImages(problems);
+  if (await restoreFiles()) again = true;
   if (problems.length) throw problems[0];
 }
 
@@ -481,9 +650,11 @@ export function sync() {
         tell({ state: 'working' });
         // One tab at a time.
         await (navigator.locks ? navigator.locks.request(`aevum-sync-${account.id}`, round) : round());
+        hinder(null);
         tell({ state: 'saved', left: await countLeft() });
       } catch (error) {
         const state = ['offline', 'signed-out'].includes(error.code) ? error.code : 'trouble';
+        if (account?.id === who) hinder(state);
         if (state !== 'offline') console.warn('AEVUM: the account could not be brought up to date.', error, error.cause ?? '');
         tell({ state, left: await countLeft().catch(() => status.left),
           message: error.code ? error.message : 'Something could not be saved to your account.' });

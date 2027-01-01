@@ -18,6 +18,8 @@
 }
 .journal-title { font-size: clamp(1.375rem, calc(1rem + 1vw), 1.9375rem); line-height: 1.25; }
 .journal-totals { display: flex; flex-wrap: wrap; gap: .1rem 1.6rem; margin: 0; color: var(--ink-soft); font-size: .9375rem; }
+/* While the days are still being brought in from the account. */
+.journal-coming { margin-bottom: 1.5rem; }
 .journal-total-figure { font-variant-numeric: tabular-nums; }
 
 .journal-grid {
