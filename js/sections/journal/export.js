@@ -12,8 +12,8 @@ import { STATUS, count } from './wording.js';
 
 const SEEN = 100; // pages of a PDF up to which Claude looks at the images in it
 const ENDINGS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
-const TRADE = [['instrument', 'Instrument'], ['direction', 'Direction'], ['r', 'R multiple'], ['session', 'Session'],
-  ['size', 'Position size'], ['entry', 'Entry'], ['stop', 'Stop loss'], ['target', 'Take profit'], ['exit', 'Exit'],
+const TRADE = [['instrument', 'Instrument'], ['direction', 'Direction'], ['r', 'Realized R'], ['session', 'Session'],
+  ['size', 'Position size'], ['entry', 'Entry'], ['stop', 'Initial stop loss'], ['target', 'Take profit'], ['exit', 'Exit'],
   ['setup', 'Setup'], ['trigger', 'Entry trigger'], ['confluences', 'Confluences'], ['management', 'Management'],
   ['quality', 'Execution quality'], ['mistakes', 'Mistakes'], ['notes', 'Notes'], ['hypothetical', 'Hypothetical']];
 
